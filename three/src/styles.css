@@ -1,0 +1,30 @@
+*{box-sizing:border-box}
+body{margin:0;overflow:hidden;color:white;background:#142033;font:14px "Microsoft YaHei",sans-serif;--a:#ffbb51;--ice:#bbecff;--pad:clamp(15px,3vw,78px)}
+button{border:0;color:inherit;pointer-events:auto;cursor:pointer;font:inherit;background:none;padding:0}
+button:focus-visible{outline:2px solid var(--a)}
+[hidden]{display:none!important}
+#app canvas{display:block;touch-action:none;cursor:none}
+body:is([data-mode=plan],[data-mode=drill]) #app canvas{cursor:crosshair}
+#hud,#loading{position:absolute;inset:0;pointer-events:none;user-select:none;text-shadow:0 1px 3px #000d}
+#loading,#end,#help{background:#0c1b2bef;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:14px;pointer-events:auto}
+#loading{z-index:90;background:#0c1b2bfc}
+#loading b{font-size:36px}
+#loading span,kbd{color:var(--ice)}
+#zone,#radar,.compass,#unit,#ops,footer,#signal,#lock,#reticle,#end,#help,#parts,#planCard,#damage{position:absolute}
+#end,#help{inset:0}
+#end h1{font-size:54px;margin:0}
+#damage{inset:0;box-shadow:inset 0 0 90px 10px #ff4724;opacity:0}
+#zone{top:6%;left:var(--pad);color:#f2f7ff;border-bottom:1px solid #c8e0f69c;letter-spacing:.08em;font-size:clamp(12px,1vw,18px);padding:0 40px 5px 0}
+#radar{top:4%;right:var(--pad);width:clamp(96px,9.6vw,168px);text-align:center}
+#map{display:block;width:100%;height:auto;aspect-ratio:1;border:1px solid #73c0c780;background:#10232d}
+#view{display:inline-block;letter-spacing:2px;font-size:11px;transform:translateY(-5px)}
+body[data-mode=pilot] #view{display:none}
+body[data-mode=drill] #radar{width:clamp(105px,min(15vw,27vh),248px)}
+body[data-mode=drill] #map{background:#05141fee}
+#signal{z-index:2}
+#signal:empty{display:none}
+#planCard{left:50%;top:4%;transform:translateX(-50%);text-align:center}
+#route{display:flex;justify-content:end;gap:7px}
+body[data-mode=plan] :is(.compass,#weapons,#reticle,#radar),body[data-mode=drill] :is(#weapons,.compass,#reticle,.turn-row){display:none!important}
+body[data-mode=plan] #lock{cursor:crosshair;pointer-events:auto;transform:translate(-50%,-135%);background:#421e20c4}
+#hud:not(.hud-mounted){display:none}

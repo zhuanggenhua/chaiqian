@@ -1,0 +1,85 @@
+// Local coordinates in cm. Four marks per rigid piece, retained through camera switches.
+// Separate the pigment scale from the rolled-steel grain visible close up.
+float3 g = Grain.rgb;
+float fine = .62*Detail.r+.38*Detail.g-.5;
+float edge = saturate(Channels.y);
+float cavity = saturate(Channels.x);
+float ox = smoothstep(.57,.9,g.b) * (1-cavity);
+float chips = smoothstep(.44,.82, edge*.56 + g.g*.37 + g.r*.18 + .29*fine);
+float scuff=smoothstep(.65,.88,g.g*.42+g.b*.32+edge*.48);
+float wear = saturate(.045*g.r + chips*.84 + .17*edge+.34*scuff);
+float3 coat = Base.rgb * lerp(.56,1.08,g.r) * lerp(float3(1,1,1),float3(.46,.29,.18),ox);
+float3 alloy = float3(.29,.33,.36)*(.42+.65*g.g);
+float3 paint = lerp(coat,alloy,wear) * (.48+.52*cavity) * (1.+.085*fine);
+float rough = clamp(Rough+.26*(g.g-.52)+.15*ox-.08*wear,.18,.84);
+// Keep dielectric paint and exposed alloy optically distinct.
+float metal=lerp(Metal,.96,wear);
+rough=lerp(rough,clamp(.18+.17*g.g,.18,.35),wear);
+float grime=saturate((1.-cavity)*(.7+.3*g.b)+ox*.3);
+rough=clamp(lerp(rough,.76,grime)+fine*.18,.17,.87);
+metal*=1.-grime*.74;
+paint*=1.-.32*grime;
+float4 marks[4]={Mark0,Mark1,Mark2,Mark3};
+float pit=0, halo=0, rim=0, relief=0, split=0;
+[unroll] for(int i=0;i<4;++i){
+    float4 m=marks[i];
+    float3 delta=(Local.xyz-m.xyz)/max(1.,m.w);
+    float d=length(delta)+.21*(g.r-.55)+.07*(g.b-.5);
+    float active=step(1.,m.w);
+    float burn=(1.-smoothstep(.36,1.18,d))*active;
+    float dent=(1.-smoothstep(.13,.45,d))*active;
+    float lip=(1.-smoothstep(.0,.125,abs(d-.46)))*active;
+    float shards=smoothstep(.61,.83,g.g+.28*g.b)*(1.-smoothstep(.44,.78,d))*active;
+    halo=max(halo,burn);
+    pit=max(pit,dent);
+    rim=max(rim,lip);
+    split=max(split,shards);
+    relief+=m.w*(.024*lip-.085*dent-.008*shards);
+}
+// A heat footprint is independent of the rotating impact-mark slots. The
+// radius and centre live on this plate even when it falls off the chassis.
+float3 fromHeat=(Local.xyz-ThermalSite.xyz)/max(ThermalState.x,1.);
+float distHot=length(fromHeat)+.19*(g.r-.34)+.21*fine+.12*(g.b-.58);
+float heated=1.-smoothstep(.12,1.,distHot);
+float temperature=ThermalState.y*heated;
+float damage=ThermalState.z*(1.-smoothstep(.46,1.27,distHot));
+float scaleMask=smoothstep(.22,.60,g.g+.23*g.b+.29*fine);
+float flakes=smoothstep(.11,.71,damage)*scaleMask;
+float bubbles=smoothstep(.35,.78,temperature+.16*fine);
+relief+=flakes*(3.6*g.r-5.)-damage*3.+bubbles*(.81+1.8*fine);
+// Centimetres of relief projected onto the actual surface. UV seams and
+// mirrored islands must not reverse the slope on an otherwise flat plate.
+float h=relief+1.25*(g.g-.5)+.8*(g.r-.5)-.55*scuff+.24*fine;
+float3 faceNormal=normalize(NormalWS.xyz);
+float3 dx=ddx(World.xyz),dy=ddy(World.xyz);
+float3 r1=cross(dy,faceNormal),r2=cross(faceNormal,dx);
+float det=dot(dx,r1);
+float3 slope=sign(det)*(ddx(h)*r1+ddy(h)*r2)/max(1.e-6,abs(det));
+float3 bump=normalize(faceNormal-slope*min(1.,.81*rsqrt(max(1.e-6,dot(slope,slope)))));
+cavity*=1.-.83*pit;
+rim=max(rim,split*.76)*(1.-pit);
+paint=lerp(paint,float3(.034,.024,.019),halo*.93);
+float temper=saturate(halo-rim-pit)*smoothstep(.19,.76,g.b);
+paint=lerp(paint,float3(.047,.065,.101),temper*.68);
+paint=lerp(paint,alloy*(1.08+.7*g.b),rim);
+paint=lerp(paint,float3(.007,.009,.011),pit);
+rough=lerp(lerp(rough,.91,halo),.21,rim);
+metal=lerp(lerp(metal,.23,halo),.92,rim);
+float temperFilm=smoothstep(.005,.19,damage)*(1.-smoothstep(.11,.47,damage));
+paint=lerp(paint,float3(.077,.063,.092)*(.58+.57*g.b),temperFilm*.82);
+float charred=smoothstep(.04,.50,damage+.14*temperature);
+paint=lerp(paint,lerp(float3(.021,.012,.007),float3(.069,.047,.031),g.b),charred);
+paint=lerp(paint,float3(.006,.007,.009),flakes);
+metal=lerp(metal,.14,charred);
+rough=lerp(rough,.80+.11*g.r,charred);
+rough=lerp(rough,.23,bubbles*(1.-flakes*.72));
+// A low grazing-angle catch on steel plus warm bounce on red oxide enamel.
+// Both disappear in the recesses of a hit; neither replaces the PBR response.
+float grazing=pow(1.-saturate(dot(bump,normalize(ViewDir.xyz))),3.);
+float red=smoothstep(.07,.23,Base.r-2.25*Base.g)*(1.-wear);
+float3 lit=(float3(.024,.056,.089)*grazing*(.16+.73*metal+.32*edge)
+            +paint*red*(.19+.12*grazing))*cavity*(1.-halo);
+float exposed=saturate(temperature*(1.01+.13*g.b+.16*fine)*(1.-.68*flakes));
+float radiant=exposed*exposed;
+lit+=float3(1.71,.047,.003)*radiant+float3(5.13,.78,.038)*radiant*radiant*exposed;
+return RESULT;

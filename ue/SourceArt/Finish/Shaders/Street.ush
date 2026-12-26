@@ -1,0 +1,130 @@
+float3 N=normalize(NormalWS.xyz);
+float3 n=abs(NormalWS.xyz);
+float2 face=n.z>.65 ? World.xy : float2(n.x>n.y?World.y:World.x,-World.z);
+float2 uv=face/610.;
+float3 grain=Texture2DSample(Scan,ScanSampler,uv).rgb;
+float3 run=Texture2DSample(Scan,ScanSampler,uv*float2(.48,.14)+.23).rgb;
+float stain=smoothstep(.49,.92,1.-grain.g*.61-run.b*.39);
+float damp=saturate(.04+run.g*.23+grain.r*.17);
+float3 color=Base.rgb*(.64+.43*grain.r+.14*(run.g-.5))*lerp(float3(1,1,1),float3(.62,.53,.45),stain);
+float rough=clamp(Rough+.24*(grain.r-.5)-damp*(n.z>.65?.27:.09),.10,.89);
+float3 east = n.z>.65 ? float3(1,0,0) : (n.x>n.y?float3(0,1,0):float3(1,0,0));
+float3 north = n.z>.65 ? float3(0,1,0):float3(0,0,-1);
+float2 slope=float2(grain.r-grain.g,grain.b-run.g)*.27;
+float3 bump=normalize(N+east*slope.x+north*slope.y);
+float3 lit=0;
+// Water collects on shallow, upward-facing paving. Use one continuous
+// world-space field across static paving and destructible replacement tiles.
+// Leave the river, exposed cuts, foliage and high roofs on their own BRDFs.
+if(N.z>.76 && River<.5 && Excavated<.5 && Foliage<.5 && Glazing<.5 && abs(World.z)<620.){
+    float2 catchment=World.xy/float2(2910.,1850.);
+    float3 pool=Texture2DSample(Scan,ScanSampler,catchment+float2(.47,.11)).rgb;
+    // The pore scan (R) averages to 0.40 on paving mips. The broader
+    // damaged-road mask (B) still has usable relief at cockpit distances.
+    float level=.39*pool.r+.42*pool.b+.12*run.g+.07*grain.g;
+    float wet=smoothstep(.79,.965,N.z)*(1.-smoothstep(230.,620.,abs(World.z)));
+    // Sunlit street after a shower. Broken patches remain in depressions,
+    // while the crowns of slabs and traffic lanes dry first.
+    float low=smoothstep(.521,.683,level+.09*(run.r-.5));
+    float film=wet*(.024+.93*low*low);
+    float rangeFade=smoothstep(12600.,47000.,distance(Eye.xyz,World.xyz));
+    // A film darkens the aggregate while flattening its micro-normal. Light
+    // and reflected buildings come from the live scene, not a painted highlight.
+    float2 ripple=(pool.gb-.5)*.043+(grain.gr-.5)*.015;
+    float3 waterNormal=normalize(float3(ripple*(1.-.78*rangeFade),1.));
+    bump=normalize(lerp(bump,waterNormal,film));
+    color*=1.-.24*film;
+    rough=lerp(rough,.073+.055*grain.r+.14*rangeFade,film);
+}
+if(River>.5){
+    float2 ripple = World.xy*float2(.00013,.00085);
+    float2 a=Texture2DSample(Scan,ScanSampler,ripple+Time*.023).rg;
+    float2 b=Texture2DSample(Scan,ScanSampler,ripple.yx*1.76-Time*.017).gr;
+    float distant=smoothstep(11000.,64000.,distance(Eye.xyz,World.xyz));
+    bump=normalize(N+float3((a+b-1.)*float2(.083,.144)*(1.-.69*distant),0));
+    float fresnel=pow(1.-saturate(abs(dot(bump,ViewDir.xyz))),4.);
+    color=lerp(float3(.008,.032,.039),float3(.05,.095,.129),fresnel);
+    rough=.096+.05*a.x+.055*distant;
+}
+if(Foliage>.5){
+    // Triplanar canopy detail instead of a hard XY/side projection seam.
+    float3 w=pow(n,3.);
+    w/=max(.001,w.x+w.y+w.z);
+    float3 leaf=Texture2DSample(Scan,ScanSampler,World.yz/125.).rgb*w.x
+              +Texture2DSample(Scan,ScanSampler,World.xz/125.).rgb*w.y
+              +Texture2DSample(Scan,ScanSampler,World.xy/125.).rgb*w.z;
+    float crown=saturate(.43+.39*N.z+.52*(run.r-.45));
+    // Broad differences between crowns should remain when individual
+    // leaves are subpixel. Restrain the lime response in direct sunlight.
+    float canopy=smoothstep(.23,.72,.66*run.g+.34*grain.g);
+    color*=lerp(float3(.44,.61,.61),float3(.69,.92,.85),crown)*(.67+.61*leaf.r);
+    color*=lerp(float3(.74,.82,.91),float3(1.08,1.056,.91),canopy);
+    rough=.63+.205*leaf.g;
+    float3 variance=leaf.grb-.5;
+    bump=normalize(N+(variance-N*dot(variance,N))*.52);
+}
+// Excavated surfaces retain a continuous aggregate pattern through the cut.
+if(Excavated>.5){
+    float3 wt=pow(n,4.);
+    wt/=max(.001,wt.x+wt.y+wt.z);
+    float3 stone=Texture2DSample(Scan,ScanSampler,World.yz/390.).rgb*wt.x
+        +Texture2DSample(Scan,ScanSampler,World.xz/390.).rgb*wt.y
+        +Texture2DSample(Scan,ScanSampler,World.xy/390.).rgb*wt.z;
+    // Do not reintroduce a hard projection seam via a second, single-axis
+    // texture. Low-frequency bedding is continuous through every tile.
+    float3 bed=Texture2DSample(Scan,ScanSampler,World.yz/1280.+.29).rgb*wt.x
+        +Texture2DSample(Scan,ScanSampler,World.xz/1280.+.29).rgb*wt.y
+        +Texture2DSample(Scan,ScanSampler,World.xy/1280.+.29).rgb*wt.z;
+    float z=-World.z+57.*(stone.r-.5)+138.*(bed.g-.5)+.067*World.x-.031*World.y;
+    // Irregular mineral variation in world space, independent of voxel height.
+    float mineral=smoothstep(.13,.83,bed.r*.67+bed.b*.33);
+    float aggregate=smoothstep(.49,.79,stone.g+.18*stone.b);
+    color=lerp(float3(.21,.195,.17),float3(.085,.064,.054),smoothstep(90.,520.,z));
+    color*=lerp(.78,1.06,mineral)*(.54+.48*stone.r+.48*aggregate+.21*bed.b);
+    rough=.70+.17*stone.b;
+    float3 offset=(stone-.5)*.51+(bed-.5)*.38;
+    bump=normalize(N+offset-N*dot(N,offset));
+    // STRATA_INSERT
+}
+if(Glazing>.5 && n.z<.65) {
+    // A skyline mesh can contain many buildings. A facade plane identifies
+    // its own room group even when several lots share one object origin.
+    float2 axis=normalize(float2(-N.y,N.x));
+    float wallOffset=dot(World.xy,normalize(N.xy));
+    float seed=frac(sin(floor((wallOffset+37.)/117.)*.684+dot(floor(ObjectOrigin.xy/100.),float2(.57,7.09)))*783.41);
+    float2 pitch=float2(BayWidth>0.?BayWidth:280.+110.*seed,FloorHeight>0.?FloorHeight:348.+56.*seed);
+    float2 v=float2(dot(World.xy,axis),World.z-FloorBase)/pitch;
+    float2 cell=floor(v),room=frac(v);
+    float2 footprint=max(fwidth(v),.001);
+    float2 edge=min(room,1.-room);
+    float2 frame=smoothstep(float2(.025,.10)-footprint*.45,float2(.045,.13)+footprint*.45,edge);
+    float pane=frame.x*frame.y;
+    // The first intersection of the view ray with a recessed room box.
+    // Keep the frame in the exterior plane even at grazing angles.
+    float2 ray=-float2(dot(axis,ViewDir.xy),ViewDir.z)/max(.04,abs(dot(N,ViewDir.xyz)));
+    float2 travel=(step(0.,ray)-room)*sign(ray)/max(.0001,abs(ray));
+    travel=lerp(1000.,travel,step(.0001,abs(ray)));
+    float depth=min(1.,min(travel.x,travel.y)/.64);
+    float2 back=room+ray*(.64*depth);
+    float office=frac(sin(dot(float2(floor(cell.x/4.),cell.y),float2(45.23,75.36))+seed)*349.124);
+    float floorLight=frac(sin(cell.y*76.23+seed)*234.16);
+    float shade=frac(sin(dot(cell,float2(17.87,32.93)))*875.72);
+    float band=step(.86,frac((cell.y+seed*5.)/13.));
+    float light=smoothstep(.64,.83,office*.72+floorLight*.28)*(1.-band)*(.53+.47*shade);
+    float lod=smoothstep(.23,.86,max(footprint.x,footprint.y));
+    float3 glass=lerp(float3(.022,.037,.054),float3(.075,.083,.087),seed)*.71+.29*Base.rgb;
+    float ceiling=smoothstep(.86,.96,back.y);
+    float partition=1.-smoothstep(.02,.05,abs(back.x-.39-.28*shade));
+    float interior=(.32+.58*depth+.22*ceiling)*(1.-.62*depth*partition);
+    float blinds=step(.79,shade)*(1.-smoothstep(.33,.72,room.y));
+    interior*=1.-.72*blinds;
+    color=lerp(float3(.041,.043,.048),glass*(.38+.59*interior+.19*run.g),pane);
+    color=lerp(color*(1.-.35*band),glass*.83,lod);
+    rough=lerp(lerp(.52,.083+.074*run.r+.034*shade,pane),.222,lod);
+    bump=normalize(N+east*(run.g-.5)*.025+north*(run.r-.5)*.024);
+    float3 lamp=lerp(float3(.47,.69,.92),float3(1.,.64,.35),smoothstep(.44,.59,office+seed-.47));
+    float3 litRoom=lamp*light*pane*interior*(.56+.44*step(.16,back.y));
+    float3 litBlock=lerp(float3(.59,.72,.94),float3(.98,.68,.43),seed)*(.036+.065*seed);
+    lit=lerp(litRoom,litBlock,lod)*.115;
+}
+return RESULT;

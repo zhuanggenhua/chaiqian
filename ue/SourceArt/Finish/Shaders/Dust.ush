@@ -1,0 +1,42 @@
+// Low-frequency curl deforms the boundary, smaller vortices break up the
+// radiance inside it. Coordinates follow the same advection at every LOD.
+float t = saturate(Age);
+float fire = 1. - step(.5, abs(Kind - 1.));
+float soot = 1. - step(.5, abs(Kind - 2.));
+float exhaust = 1. - step(.5, abs(Kind - 3.));
+float streak = step(3.5, Kind);
+float2 p = UV * 2. - 1.;
+float2 offset = frac(float2(.3713, .8324) * Variation);
+float2 vent = float2(.065, .155 + .113 * fire) * t;
+float2 uv = p * lerp(.385,.29,fire) + offset;
+float3 cell = Texture2DSample(Scan, ScanSampler, uv*.49 + vent*.45).rgb;
+float2 warp = (cell.rg - float2(.516,.48)) * (.39 + .13 * t);
+float3 curl = Texture2DSample(Scan, ScanSampler, uv.yx + warp*.38 - vent.yx*.68 + offset.yx).rgb;
+float2 eddy = float2(curl.g - .48, curl.b - .59);
+float3 detail = Texture2DSample(Scan, ScanSampler, uv*2.19 + eddy*.23 + vent).rgb;
+float3 grain = Texture2DSample(Scan, ScanSampler, uv*4.93 + vent*1.57 + warp*.53).rgb;
+float cloud = saturate(.45*cell.g + .30*curl.r + .19*detail.r + .06*grain.g);
+float radius = length(p + warp + eddy*.22);
+float boundary = 1. - smoothstep(.73, 1., length(p));
+float voids = smoothstep(.13, .54, cloud + .12*grain.g);
+float depth = saturate(.86 - radius + .94*(cloud-.49) + .22*(grain.r-.51));
+float optical = smoothstep(.0,.53,depth) * boundary * voids;
+// Compress a relatively dense core while allowing separated banks to
+// accumulate their own extinction. Ground ejecta thin out ahead of the ash.
+float fade = 1. - smoothstep(.18 + .15*fire,1.,t);
+float opacity = 1. - exp2(-2.32*optical*Density*fade*(1. + .84*fire + .25*streak));
+// Return scattering albedo, not radiance, for non-burning particles.
+// Translucent volume lighting in the material supplies sun, flash and sky.
+float ivory = saturate(.57 + .77*(curl.g-.48) + .72*(cell.b-.60) + .34*(detail.r-.52) - .23*depth);
+float3 smoke = Tint.rgb * lerp(float3(.54,.56,.60),float3(1.26,1.21,1.14),ivory);
+smoke *= (1.12-.33*depth)*(1.+.33*soot);
+smoke += exhaust * (.085 + .16*(1.-depth)) * float3(1.,.94,.89);
+// Fade incandescent pockets independently of the drifting soot. Fuel-rich
+// eddies glow while colder holes reveal the inner fire and debris behind.
+float fuel = .60*depth + .78*cloud + .43*detail.g + .29*(grain.r-.51);
+float heat = saturate(fuel - .085 - t*1.24);
+float3 flame = lerp(float3(.049,.039,.031),float3(1.26,.109,.009),smoothstep(.0,.37,heat));
+flame = lerp(flame, Tint.rgb, smoothstep(.33,.77,heat));
+flame += float3(6.7,3.54,1.22) * smoothstep(.77,.99,heat) * (1.-smoothstep(.07,.44,t));
+opacity *= lerp(1.,.48 + .52*smoothstep(.04,.35,heat),fire);
+return float4(lerp(smoke, flame, fire), opacity);

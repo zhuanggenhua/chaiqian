@@ -1,0 +1,7 @@
+// Deform in world gravity after the plate softens. Using position alone
+// keeps vertices shared by several hard normals or UV seams together.
+float3 delta=(Local.xyz-ThermalSite.xyz)/max(1.,ThermalState.x);
+float influence=1.-smoothstep(.03,1.16,length(delta));
+float soften=smoothstep(.21,.92,ThermalState.z);
+float ribs=.5+.5*sin(delta.x*8.9+sin(delta.y*7.8)+delta.z*1.4);
+return float3(0.,0.,-soften*influence*(34.+42.*ribs));

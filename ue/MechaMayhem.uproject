@@ -1,0 +1,39 @@
+{
+  "FileVersion": 3,
+  "EngineAssociation": "5.9",
+  "Category": "Games",
+  "Description": "MechaMayhem",
+  "Modules": [
+    {
+      "Name": "MechaMayhem",
+      "Type": "Runtime",
+      "LoadingPhase": "Default"
+    }
+  ],
+  "Plugins": [
+    { "Name": "ProceduralMeshComponent", "Enabled": true },
+    { "Name": "Fracture", "Enabled": true, "TargetAllowList": [ "Editor" ] },
+    { "Name": "GeometryCollectionPlugin", "Enabled": true, "TargetAllowList": [ "Editor" ] },
+    {
+      "Name": "ModelContextProtocol",
+      "Enabled": true,
+      "TargetAllowList": [
+        "Editor"
+      ]
+    },
+    {
+      "Name": "AllToolsets",
+      "Enabled": true,
+      "TargetAllowList": [
+        "Editor"
+      ]
+    },
+    {
+      "Name": "PythonScriptPlugin",
+      "TargetAllowList": [
+        "Editor"
+      ],
+      "Enabled": true
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>机甲大乱斗　/　珠江战线</title>
+  <link rel="icon" href="data:,">
+</head>
+<body>
+  <main id="app"></main>
+  <div id="hangar" hidden></div>
+  <div id="hud">
+    <div id="zone" class="glass"><span id="objective">摧毁敌方机甲核心</span><footer><button data-action="perspective">V 视角</button><button data-action="help">H 操作</button><button data-action="mute">M 声音</button><button data-action="hangar">B 机库</button><button data-action="reset">R 重置</button></footer></div>
+    <div id="flightGlass" aria-hidden="true">
+      <div class="compass"><div id="course"></div><b id="bearing"></b><i id="foeHeading"></i></div>
+      <span id="velocity"></span><span id="optic"></span>
+      <div class="axisRuler"></div><div class="axisRuler starboard"></div>
+    </div>
+    <div id="radar"><canvas width="640" height="640" id="map" aria-label="北向全场战术地图"></canvas><span id="view"></span></div>
+    <div id="reticle" aria-hidden="true">
+      <svg viewBox="-48 -40 96 80" fill="none" stroke="currentColor">
+        <g class="brackets" stroke-width="2.3">
+          <path d="M-32-11h6m-10 11h6m-2 11h6 M32-11h-6m10 11h-6m2 11h-6"/>
+        </g>
+        <path d="m-10-10 7 7m6 6 7 7m0-20-7 7m-6 6-7 7" stroke-width="1.8"/>
+        <circle r="1.75" fill="currentColor" stroke="none"/>
+        <path class="confirm" d="M-20-20l8 8 M20-20l-8 8 M-20 20l8-8 M20 20l-8-8" stroke-width="3"/>
+      </svg>
+      <span id="range"></span>
+    </div>
+    <div id="lock" class="glass"><strong id="target"></strong><span id="status"></span><div class="enemy-hp"><i></i></div><span id="enemyParts"></span><span id="enemyBack"></span></div>
+    <div id="contactSign" hidden></div>
+    <div id="signal" role="status"></div>
+    <div id="depthAlert" hidden>距限深　<b></b> m</div>
+    <div id="damage"></div>
+    <div id="unit" class="glass">
+      <div class="callsign"><b>HV–01</b>　破岳</div>
+      <div class="vitals"><small>核心</small><strong id="hp"></strong></div>
+      <div class="bar"><i id="health"></i></div>
+      <div id="parts"></div><div id="rear"></div>
+    </div>
+    <div id="ops">
+      <div class="line">
+        <div class="turn-row"><b id="turn"></b><span id="ap"></span><span id="reactor" aria-label="能量"></span><button data-action="end-turn"><kbd>↵</kbd>结束回合</button></div>
+        <div id="mobility"><div class="track"><i></i></div><em id="distance"></em></div>
+      </div>
+      <div id="weapons">
+        <button data-action="laser"><kbd>1</kbd>裂城光束</button>
+        <button data-action="rocket"><kbd>2</kbd>直射火箭</button>
+        <button data-action="drill"><kbd>3</kbd>掘进突袭</button>
+        <button data-action="drone"><kbd>4</kbd>侦察机</button>
+        <button data-action="gun"><kbd>5</kbd>重炮</button><button data-action="barrage"><kbd>6</kbd>弹群轰击</button>
+        <button data-action="burst"></button><button data-action="hammer"></button>
+        <button data-action="charge"></button><button data-action="wall"></button>
+        <button data-action="throwBit"></button></div>
+      <div id="route" hidden><button data-action="undo">撤销</button><button data-action="cancel">取消</button><button data-action="execute">空格　执行</button></div>
+    </div>
+    <div id="planCard" hidden><strong>弹群标定</strong><span id="length"></span><small id="hint"></small></div>
+    <section id="end" role="dialog" aria-labelledby="resultTitle" hidden>
+      <div class="debrief">
+        <div class="results"><b id="myCore" title="我方核心"></b><span id="roundCount" title="回合"></span><b id="foeCore" title="敌方核心"></b></div>
+        <h1 id="resultTitle"></h1>
+        <div class="return-row"><button data-action="hangar">机库 <kbd>B</kbd></button><button data-action="reset">再战 <kbd>R</kbd></button></div>
+      </div>
+    </section>
+    <section id="help" role="dialog" aria-label="操作图例" hidden>
+      <div class="guide"><div class="guide-head"><h2>操作图例</h2><button data-action="help" aria-label="关闭图例">Esc</button></div>
+      <div id="legend"></div></div>
+    </section>
+  </div>
+  <div id="loading"><b>机甲大乱斗</b><span>正在接入珠江战线</span></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

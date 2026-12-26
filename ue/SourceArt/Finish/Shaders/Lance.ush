@@ -1,0 +1,11 @@
+// The emitter mesh is 100 cm across in local space. A line has a
+// transverse profile, a flare has a radial profile on the same mesh.
+float2 p = Local.xy * .02;
+float r = lerp(abs(p.y), length(p), Radial);
+float edge = saturate(1.0-r);
+float filament = exp2(-r*r*lerp(195.,106.,Radial));
+float corona = edge*edge*edge;
+float fringe = exp2(-r*r*24.);
+float ray = exp2(-abs(p.y)*52.) * edge * Radial;
+float3 light = Core.rgb * filament + Aura.rgb * (corona + .84*fringe + .31*ray);
+return light * Gain * (1.0-smoothstep(.8,1.,r));

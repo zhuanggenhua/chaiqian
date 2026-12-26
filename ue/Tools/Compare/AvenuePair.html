@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>南街实战 · 机甲大乱斗</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0d1317;color:#edf1ef;font:15px/1.6 "Microsoft Yahei",sans-serif}
+main{max-width:1580px;margin:auto;padding:24px 3vw}header,nav,section{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid #344248;padding-bottom:16px}h1{font-size:24px;margin:0;letter-spacing:1px}small{font-size:13px;color:#95b6be}
+nav{margin:18px 0}button{background:#1b292f;color:#dae8e9;font:inherit;padding:7px 15px;border:1px solid #35464e;cursor:pointer;border-radius:5px}
+button:hover,button:focus-visible{border-color:#98ddd8}button[aria-pressed=true]{background:#b1e5dc;color:#0b2022;border-color:transparent;font-weight:bold}
+div{display:flex;gap:6px;flex-wrap:wrap}video{display:block;width:100%;height:auto;max-height:65vh;min-height:220px;background:#050707;border-radius:6px}
+section{margin-top:15px}section button{font-size:14px}a{color:#9eddd8}p{color:#acbfc6;font-size:14px;margin:10px 0}
+table{border-collapse:collapse;width:100%;margin-top:18px;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+th,td{padding:7px 10px;border-bottom:1px solid #283338}th{color:#9fb5be;font-size:14px;font-weight:400}td:first-child,th:first-child{text-align:left}
+aside{overflow:auto}strong{color:#f5c480;font-weight:500} @media(max-width:750px){main{padding:12px}button{font-size:13px;padding:7px 10px}h1{font-size:19px}}
+</style>
+<main><header><h1>机甲大乱斗　/　白天南街</h1><small>RTX 4060 Laptop　 ·　采集 1600 × 900　 ·　回放 30 FPS</small></header>
+<nav><div id="route"></div><div id="engine"></div></nav>
+<video controls playsinline preload="auto"></video>
+<section><div id="jump"></div><a id="direct" target="_blank">打开视频 ↗</a></section>
+<p id="desc"></p>
+<aside><table><thead><tr><th>三发街战实测</th><th>开火前</th><th>住宅</th><th>办公楼</th><th>街面</th><th>全程平均</th><th>最慢一帧</th></tr></thead><tbody></tbody></table></aside>
+<p>表内为游戏帧率。UE 取客户端帧时间，Three.js 取浏览器刷新回调间隔。两端采集开销、碰撞求解和每次倒塌的轨迹都有差异。<a href="Timing.json">查看帧率和对齐记录</a></p>
+<aside id="pacing" hidden><table>
+<thead><tr><th>最慢连续半秒</th><th>住宅</th><th>办公楼</th><th>街面</th><th>街面 P95 帧时</th><th>街面超过 50 ms</th></tr></thead>
+<tbody id="lows"></tbody></table>
+<p>在每一段中找出画面更新最慢的连续半秒，折算成每秒帧数。P95 表示该段中有 95% 的帧用时不超过此值。两张表均取自三发街战全程，切换回放不改变统计范围。</p></aside>
+</main>
+<script>
+const data=/* comparison data */
+const routes=['Avenue','Paving','TowerBlock'],titles=['三发街战','路面追击','单发连锁坍塌']
+const labels=[['住宅','办公楼','街面'],['首裂','追击','原坑加深'],['住宅受击']]
+const find=q=>document.querySelector(q),v=find('video')
+let index=0,which=0,revision=0
+function playCurrent(){
+ const request=revision
+ v.play().catch(error=>{
+  if(request!==revision&&error.name==='AbortError')return
+  find('#desc').textContent='播放失败，请使用视频自带的播放键或打开视频。'+error.message
+  console.error(error)
+ })
+}
+function buttons(node,titles,active,fn){
+ const root=find(node);root.replaceChildren()
+ titles.forEach((s,i)=>{const b=document.createElement('button')
+   b.textContent=s;b.onclick=()=>fn(i);if(active!==null)b.setAttribute('aria-pressed',String(i===active));root.append(b)})
+}
+function show(play){
+ const name=routes[index],pair=data[name],key=['impact','ue','web'][which]
+ const url=which?'../'+pair[key]+'/Avenue-Sound.mp4':name+'.mp4'
+ const at=pair.cuts.map(c=>c[key]/30)
+ buttons('#route',titles,index,i=>{index=i;show(true)})
+ buttons('#engine',['并排对照','UE 原声','Three.js 原声'],which,i=>{which=i;show(true)})
+ buttons('#jump',['从头播放',...labels[index]],null,i=>{v.currentTime=i?Math.max(at[i-1]-.68,0):0;playCurrent()})
+ find('#desc').textContent=which?'保留本次实战的完整时序和游戏混音，点击上方按钮可直接跳至命中前。':'左侧 UE 5.9，右侧 Three.js。两次独立实战按每发首次可见爆光对齐，原速、静音。使用同一街区和目标，镜头按现场遮挡选位。'
+ find('#direct').href=url
+ if(v.getAttribute('src')!==url){revision++;v.src=url}
+ if(play)playCurrent()
+}
+const u=data.ueTiming,w=data.webTiming
+for(const [name,base,a,b,c,all] of [['UE 5.9',u.street,u.arcade,u.east,u.road,u.deployed],['Three.js',w.street,w.shot0,w.shot1,w.shot2,w.deployed]]){
+ const row=find('tbody').insertRow()
+ for(const text of [name,...[base,a,b,c,all].map(x=>x.fps.toFixed(1)),(all.worst_ms??all.peak_ms).toFixed(1)+' ms'])row.insertCell().textContent=text
+}
+if(data.pacing){
+ find('#pacing').hidden=false
+ for(const [key,name] of [['ue','UE 5.9'],['web','Three.js']]){
+  const row=find('#lows').insertRow(),road=data.pacing.road[key]
+  const lows=['arcade','east','road'].map(stage=>data.pacing[stage][key].low_500ms.toFixed(1)+' FPS')
+  for(const text of [name,...lows,road.p95_ms.toFixed(1)+' ms',road.over_50ms+' / '+road.frames+' 帧'])row.insertCell().textContent=text
+ }
+}
+show(false)
+</script></html>

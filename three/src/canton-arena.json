@@ -1,0 +1,9 @@
+{
+  "west": -256,
+  "east": 256,
+  "north": -132,
+  "south": 380,
+  "lava": -192,
+  "webOriginX": -16,
+  "webOriginZ": -57
+}

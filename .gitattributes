@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.glsl -text
+*.ogg -text
+*.webp -text
+*.bin -text
+*.png -text
+*.gz -text

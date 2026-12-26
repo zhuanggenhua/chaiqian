@@ -1,0 +1,25 @@
+// Linear scene, before bloom and tone mapping. SceneDepth is in centimetres.
+// Streaks have finite ends so a new drop never pops in at full intensity.
+float2 uv=ScreenUV.xy;
+float3 base=SceneRGB.rgb;
+float meters=max(0.,DepthCm*.01);
+float path=smoothstep(2.,16.,meters);
+float drops=0.;
+float2 aspectUV=float2(uv.x*ViewSize.x/max(1.,ViewSize.y),uv.y);
+[unroll] for(int i=0;i<2;++i){
+    float2 grid=aspectUV;
+    grid.x+=grid.y*.16;
+    grid*=i==0?float2(145.,10.):float2(238.,19.);
+    float col=floor(grid.x);
+    grid.y+=frac(col*.371)*23.-Clock*(i==0?8.2:11.7);
+    float2 cell=floor(grid);
+    float chance=frac(52.982*frac(dot(cell,float2(.06711056,.00583715))));
+    float2 p=frac(grid);
+    float width=max(.065,fwidth(grid.x)*.47);
+    float streak=1.-smoothstep(.0,width,abs(p.x-.5));
+    float tail=smoothstep(.14,.72,p.y)*(1.-smoothstep(.72,.86,p.y));
+    drops+=smoothstep(.944,1.,chance)*streak*tail;
+}
+float luma=dot(base,float3(.2126,.7152,.0722));
+float3 gleam=float3(.56,.76,.98)*(.045+.16*saturate(luma))*path*drops;
+return base+gleam;

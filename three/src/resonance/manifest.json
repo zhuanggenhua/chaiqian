@@ -1,0 +1,300 @@
+{
+  "version": 1,
+  "sampleRate": 48000,
+  "sounds": [
+    {
+      "id": "main",
+      "name": "重炮膛压与后坐",
+      "loop": false,
+      "duration": 1.15696
+    },
+    {
+      "id": "rail",
+      "name": "轨道炮电磁弹射",
+      "loop": false,
+      "duration": 1.01771
+    },
+    {
+      "id": "mainB",
+      "name": "重机枪单发复进",
+      "loop": false,
+      "duration": 0.5131
+    },
+    {
+      "id": "rocket",
+      "name": "重型火箭离架",
+      "loop": false,
+      "duration": 2.05819
+    },
+    {
+      "id": "rocketB",
+      "name": "齐射弹舱喷发",
+      "loop": false,
+      "duration": 0.6984
+    },
+    {
+      "id": "explode",
+      "name": "弹头爆轰",
+      "loop": false,
+      "duration": 2.83998
+    },
+    {
+      "id": "explodeB",
+      "name": "机体殉爆",
+      "loop": false,
+      "duration": 2.50237
+    },
+    {
+      "id": "strike",
+      "name": "穿甲冲击",
+      "loop": false,
+      "duration": 1.29044
+    },
+    {
+      "id": "strikeB",
+      "name": "挂件撕脱",
+      "loop": false,
+      "duration": 0.98923
+    },
+    {
+      "id": "clash",
+      "name": "钢体挤压碰撞",
+      "loop": false,
+      "duration": 1.82496
+    },
+    {
+      "id": "hammer",
+      "name": "液压重锤砸击",
+      "loop": false,
+      "duration": 2.19921
+    },
+    {
+      "id": "throw",
+      "name": "旋钻脱手掠空",
+      "loop": false,
+      "duration": 1.16394
+    },
+    {
+      "id": "land",
+      "name": "机体重落缓冲",
+      "loop": false,
+      "duration": 2.46702
+    },
+    {
+      "id": "shield",
+      "name": "臂盾弹开来袭弹体",
+      "loop": false,
+      "duration": 1.32319
+    },
+    {
+      "id": "glass",
+      "name": "幕墙细碎开裂",
+      "loop": false,
+      "duration": 1.34356
+    },
+    {
+      "id": "glassB",
+      "name": "整片玻璃落地",
+      "loop": false,
+      "duration": 1.18683
+    },
+    {
+      "id": "rattle",
+      "name": "碎石散落",
+      "loop": false,
+      "duration": 1.08769
+    },
+    {
+      "id": "collapse",
+      "name": "混凝土承重开裂",
+      "loop": false,
+      "duration": 2.0915
+    },
+    {
+      "id": "collapseB",
+      "name": "楼板撞地",
+      "loop": false,
+      "duration": 1.69271
+    },
+    {
+      "id": "tower_break",
+      "name": "塔身钢骨受扭撕裂",
+      "loop": false,
+      "duration": 3.21646
+    },
+    {
+      "id": "tower_land",
+      "name": "塔节撞楼与坠地",
+      "loop": false,
+      "duration": 2.82552
+    },
+    {
+      "id": "step0",
+      "name": "左足踏地一",
+      "loop": false,
+      "duration": 0.81477
+    },
+    {
+      "id": "step1",
+      "name": "右足踏地一",
+      "loop": false,
+      "duration": 0.76002
+    },
+    {
+      "id": "step2",
+      "name": "左足踏地二",
+      "loop": false,
+      "duration": 0.82067
+    },
+    {
+      "id": "step3",
+      "name": "右足踏地二",
+      "loop": false,
+      "duration": 0.76406
+    },
+    {
+      "id": "transform",
+      "name": "座舱气密开合",
+      "loop": false,
+      "duration": 1.49375
+    },
+    {
+      "id": "latch",
+      "name": "挂点双重锁紧",
+      "loop": false,
+      "duration": 0.73198
+    },
+    {
+      "id": "deploy",
+      "name": "出击脱离机架",
+      "loop": false,
+      "duration": 2.51308
+    },
+    {
+      "id": "jet",
+      "name": "推进器短喷",
+      "loop": false,
+      "duration": 0.77227
+    },
+    {
+      "id": "charge",
+      "name": "电容蓄能",
+      "loop": false,
+      "duration": 1.08348
+    },
+    {
+      "id": "beam",
+      "name": "裂城光束放电",
+      "loop": false,
+      "duration": 0.87652
+    },
+    {
+      "id": "laser",
+      "name": "持续扫射电弧",
+      "loop": false,
+      "duration": 2.21567
+    },
+    {
+      "id": "wind",
+      "name": "钻机齿轮起转",
+      "loop": false,
+      "duration": 1.91467
+    },
+    {
+      "id": "dive",
+      "name": "钻头切入路面",
+      "loop": false,
+      "duration": 2.168
+    },
+    {
+      "id": "earth",
+      "name": "破土喷石",
+      "loop": false,
+      "duration": 2.535
+    },
+    {
+      "id": "magma",
+      "name": "岩浆吞没与汽化",
+      "loop": false,
+      "duration": 1.94702
+    },
+    {
+      "id": "ui_select",
+      "name": "轻触开关",
+      "loop": false,
+      "duration": 0.184
+    },
+    {
+      "id": "ui_confirm",
+      "name": "确认继电器",
+      "loop": false,
+      "duration": 0.41767
+    },
+    {
+      "id": "ui_error",
+      "name": "操作拒绝",
+      "loop": false,
+      "duration": 0.35081
+    },
+    {
+      "id": "turn",
+      "name": "回合交接",
+      "loop": false,
+      "duration": 0.42321
+    },
+    {
+      "id": "warning",
+      "name": "双脉冲警报",
+      "loop": false,
+      "duration": 0.4675
+    },
+    {
+      "id": "victory",
+      "name": "目标清除确认",
+      "loop": false,
+      "duration": 1.84648
+    },
+    {
+      "id": "defeat",
+      "name": "动力失效断电",
+      "loop": false,
+      "duration": 1.99192
+    },
+    {
+      "id": "hangar_loop",
+      "name": "机库通风与变压器",
+      "loop": true,
+      "duration": 6.25
+    },
+    {
+      "id": "city_loop",
+      "name": "珠江广场雨幕",
+      "loop": true,
+      "duration": 6.25
+    },
+    {
+      "id": "cockpit_loop",
+      "name": "密封舱内冷却",
+      "loop": true,
+      "duration": 6.25
+    },
+    {
+      "id": "tunnel_loop",
+      "name": "地下岩腔气流",
+      "loop": true,
+      "duration": 6.25
+    },
+    {
+      "id": "engine_loop",
+      "name": "传动涡轮负载",
+      "loop": true,
+      "duration": 6.25
+    },
+    {
+      "id": "drill",
+      "name": "旋钻连续破岩",
+      "loop": true,
+      "duration": 4.56
+    }
+  ]
+}

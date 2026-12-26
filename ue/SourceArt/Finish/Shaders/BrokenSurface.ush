@@ -1,0 +1,37 @@
+// Local, metre-scaled coordinates survive launch, landing and subsequent hits.
+// Work in linear reflectance. All illumination comes from the scene.
+float asphalt=IS_PAVING;
+float raw=saturate(FaceData.r);
+float seed=FaceData.g;
+float baseContact=FaceData.b;
+float2 q=ST.xy;
+float2 coarseUV=q*.39+float2(seed,seed*.27);
+float3 coat=Texture2DSample(Coat,CoatSampler,q*.41).rgb;
+float3 coarse=Texture2DSample(Aggregate,AggregateSampler,coarseUV).rgb;
+float3 fines=Texture2DSample(Aggregate,AggregateSampler,q*2.08+.16).rgb;
+float3 chip=Texture2DSample(Relief,ReliefSampler,q*.84).xyz;
+float3 stone=lerp(float3(.085,.076,.062),float3(.295,.275,.237),
+                  smoothstep(.24,.73,coarse.g*.55+fines.r*.45));
+float3 skin=lerp(float3(.19,.174,.141),float3(.039,.044,.051),asphalt);
+float3 top=skin*(.53+.60*coat.r+.33*coat.g);
+float pack=saturate(.54*coarse.r+.46*fines.g);
+float dusty=smoothstep(.36,.75,pack+.12*seed);
+float3 torn=stone*(.72+.44*fines.b)*lerp(1.,.57,asphalt);
+float3 albedo=lerp(top,torn,raw);
+albedo*=lerp(.76,1.17,seed);
+albedo=lerp(albedo,float3(.19,.164,.125),dusty*(.095+.24*raw));
+float occlusion=clamp(1.-.36*baseContact-.26*raw*(1.-pack),.39,1.);
+albedo*=1.-baseContact*.19;
+float roughness=clamp(.59+.23*coat.b+.15*raw+.10*dusty,.48,.97);
+// Rebuild the actual tangent frame from the projected face instead of
+// assigning world axes to moving concrete or flipping an upside-down cap.
+float3 N=normalize(NormalWS.xyz);
+float3 sideY=cross(ddy(World.xyz),N);
+float3 sideX=cross(N,ddx(World.xyz));
+float2 du=ddx(q),dv=ddy(q);
+float3 T=sideY*du.x+sideX*dv.x;
+float3 B=sideY*du.y+sideX*dv.y;
+float inv=rsqrt(max(1.e-9,max(dot(T,T),dot(B,B))));
+float2 slope=(chip.rg*2.-1.)*(.115+.43*raw);
+float3 bump=normalize(N+inv*(T*slope.x+B*slope.y));
+return RESULT;

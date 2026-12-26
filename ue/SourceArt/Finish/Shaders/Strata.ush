@@ -1,0 +1,39 @@
+// Same metre-scale vein, projected axes and normal convention as bore.js.
+    float3 site=World.xyz*.01-float3(16.,57.,0.);
+    float3 rockUV=site*float3(.126,.126,.15);
+    rockUV.z+=.041*(sin(.39*site.x+.156*site.y)+.49*cos(.65*site.y-.17*site.x));
+    float2 yz=float2(rockUV.y,-rockUV.z),xz=float2(rockUV.x,-rockUV.z),xy=float2(rockUV.x,-rockUV.y);
+    float3 detail=Texture2DSample(RockMap,RockMapSampler,yz).rgb*wt.x
+        +Texture2DSample(RockMap,RockMapSampler,xz).rgb*wt.y
+        +Texture2DSample(RockMap,RockMapSampler,xy).rgb*wt.z;
+    float2 nx=Texture2DSample(RockDetail,RockDetailSampler,yz).rg*2.-1.;
+    float2 ny=Texture2DSample(RockDetail,RockDetailSampler,xz).rg*2.-1.;
+    float2 nz=Texture2DSample(RockDetail,RockDetailSampler,xy).rg*2.-1.;
+    // The three UV projections above point down along V. Keep the relief
+    // in the same world-space direction as the scanned stone.
+    float3 delta=float3(0.,nx.x,-nx.y)*wt.x+float3(ny.x,0.,-ny.y)*wt.y+float3(nz.x,-nz.y,0.)*wt.z;
+    bump=normalize(lerp(N,bump,.38)+.8*(delta-N*dot(N,delta)));
+    // Distinguish the cut from the beige slabs above it in the overhead
+    // view. Damp fines occupy the lower pockets. Disrupt elevation with
+    // the same continuous bedding across all adjoining excavation tiles.
+    float hollows=smoothstep(.33,.70,.67*bed.g+.33*bed.b);
+    float seepage=smoothstep(45.,775.,-World.z+279.*(bed.r-.52))*(1.-.76*hollows);
+    float3 mineralHue=lerp(float3(.63,.677,.713),float3(1.,.909,.771),hollows);
+    color*=mineralHue*(.22+detail*1.085)*(1.-.42*seepage);
+
+    // Broken aggregate in metres. Dark grain accumulates in recesses while
+    // the exposed edges retain a sharp dry mineral highlight at grazing angles.
+    float chipDepth=saturate((-World.z+32.)*.00165);
+    float3 q=site*float3(3.75,3.75,4.9);
+    float3 f=frac(q)-.5;
+    float3 tap=frac(sin(floor(q).yzx*float3(27.32,41.39,19.27)+floor(q).zxy*3.71)*2189.12)-.5;
+    float3 grainPos=f+.29*tap;
+    float convex=saturate(1.-dot(grainPos,grainPos)*3.4);
+    float aaBand=1.-smoothstep(.19,.6,length(fwidth(q)));
+    float splitStone=aaBand*convex*convex;
+    float3 cutGradient=grainPos-N*dot(grainPos,N);
+    bump=normalize(bump+.74*splitStone*cutGradient);
+    float pore=smoothstep(.15,.56,dot(detail,float3(.28,.58,.14)));
+    color*=lerp(float3(.78,.81,.85),float3(1.04,.96,.89),chipDepth)
+        *(.74+.32*pore+.35*splitStone);
+    rough=clamp(rough+.08*(1.-pore)-.14*splitStone-.31*seepage,.39,.94);

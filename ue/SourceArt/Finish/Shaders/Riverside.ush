@@ -1,0 +1,12 @@
+// Retain both editable Landscape Paint layers. Use metre-scale masks so the
+// four sheets meet without an edge and macro colour stays visible from 80 m.
+float2 ground=GroundWS.xy*.01;
+float3 meadow=Texture2DSample(Patches,PatchesSampler,ground/float2(32.64,26.95)).rgb;
+float3 tuft=Texture2DSample(Patches,PatchesSampler,float2(-ground.y,ground.x)/3.16).rgb;
+float3 soil=Texture2DSample(Patches,PatchesSampler,ground/1.21+float2(.47,.31)).rgb;
+float dryness=smoothstep(.27,.68,.62*meadow.g+.26*tuft.r+.12*soil.g);
+float3 tint=lerp(float3(.61,.76,.72),float3(1.53,1.10,.98),dryness*(1.-Gravel.r));
+float3 albedo=Surface.rgb*tint*(.40+.54*tuft.b+.44*soil.r+.29*meadow.r);
+float rough=clamp(.82+.19*(tuft.g-.5)-.18*Gravel.r,.52,.98);
+float3 normalTS=normalize(float3((tuft.rg-.5)*.41+(soil.gb-.5)*.27,1.));
+return RESULT;

@@ -1,0 +1,194 @@
+// Metres in the street frame. Shared by depth/opacity and surface shading.
+// Only the mutable top triangles use this material. A cut removes their paint
+// and asphalt together, including on the two sloping approaches.
+float2 avP=World.xy*.01-float2(0.,328.);
+float2 avD=abs(avP);
+float avMain=(1.-smoothstep(95.,100.,avD.x))*(1.-smoothstep(28.,30.,avD.y));
+// Exact centreline endpoints from Legacy083, checked by AvenueKeep.py.
+// These 24 m feeders used to be independent horizontal slabs over the slopes.
+float4 avWest=float4(-63.720465,124.122360,-112.039539,381.187637);
+float4 avEast=float4(105.525211,181.252953,74.628792,477.847046);
+float4 avEnds=avP.x<0.?avWest:avEast;
+float2 avRise=avEnds.zw-avEnds.xy;
+float avLength=length(avRise);
+float2 avAxis=avRise/avLength;
+float2 avRight=float2(avAxis.y,-avAxis.x);
+float2 avRelative=World.xy*.01-avEnds.xy;
+float avAlongRoad=dot(avRelative,avAxis);
+float avTransverse=dot(avRelative,avRight);
+float avSpan=abs(avTransverse);
+float avDistance=max(avSpan-12.,max(-avAlongRoad,avAlongRoad-avLength));
+float avAccess=1.-smoothstep(-.065,.065,avDistance);
+float avCover=max(avMain,avAccess);
+// AVENUE_SURFACE
+float2 avAA=max(.004,.55*fwidth(avP));
+// T_paving stores independent asphalt, cracked concrete and road wear scans.
+// Derivatives and texture reads stay outside the varying branch.
+float3 avGrit=Texture2DSample(Scan,ScanSampler,avP*.79+float2(.17,.31)).rgb;
+float3 avPatch=Texture2DSample(Scan,ScanSampler,float2(avP.y,-avP.x)*.104+.27).rgb;
+// Large resurfaced sections must survive the view from a mech. The blue
+// road-wear scan retains its shape at distance, unlike the fine aggregate.
+float2 avStockUV=float2(.026*avP.x+.008*avP.y,.041*avP.y-.005*avP.x);
+float3 avStock=Texture2DSample(Scan,ScanSampler,avStockUV+float2(.38,.2)).rgb;
+float avRenewed=smoothstep(.49,.67,.59*avStock.b+.26*avPatch.b+.15*avStock.g);
+float3 avBinder=lerp(float3(.071,.069,.065),float3(.035,.041,.047),avRenewed);
+// Filter transverse markings in the rotated street frame. The footprint
+// calculation above also runs in the opacity pass without any derivatives.
+float avFilter=dot(avAA,abs(avRight));
+float avLongFilter=dot(avAA,abs(avAxis));
+// Courtyard hardstand behind the shop row. Break up the large, baked apron
+// colours without extending the collision/opacity mask beyond its own parcel.
+float avService=smoothstep(234.,254.,World.y*.01)*(1.-smoothstep(102.,119.,avD.x))*(1.-avCover);
+float2 avYardCell=avP/float2(3.6,4.8);
+float2 avYardGap=abs(frac(avYardCell+.5)-.5)*float2(3.6,4.8);
+float avSplit=1.-smoothstep(.005,.023+min(avAA.x,avAA.y),min(avYardGap.x,avYardGap.y));
+float avYardSeed=frac(dot(floor(avYardCell),float2(.3827,.7357)));
+float avGrove=smoothstep(.006,.033,Base.g-max(Base.b,Base.r));
+float3 avCourt=lerp(float3(.177,.164,.14),float3(.243,.244,.229),avYardSeed)
+              *(1.-.36*avSplit)*(.46+.72*avPatch.g+.34*avGrit.b);
+float3 avLawn=lerp(float3(.025,.048,.023),float3(.087,.116,.043),
+                   smoothstep(.33,.69,.61*avStock.g+.39*avPatch.g));
+color=lerp(color,lerp(avCourt,avLawn*(.49+.94*avGrit.r),avGrove),avService);
+rough=lerp(rough,.64+.21*avPatch.r,avService);
+if(avAccess>0.) {
+    float avTread=abs(frac(avSpan/3.50)-.5)*3.50;
+    float avTyre=(1.-smoothstep(.12,.43+avFilter,abs(avTread-.78)))*(1.-smoothstep(6.5,7.,avSpan));
+    float avWorn=smoothstep(.24,.57,.49*avGrit.g+.29*avPatch.g+.22*grain.b);
+    float avDashLine=1.-smoothstep(.072-avFilter,.072+avFilter,abs(avSpan-3.50));
+    avDashLine*=1.-smoothstep(1.5-avLongFilter,1.5+avLongFilter,abs(frac(avAlongRoad/9.)-.5)*9.);
+    float avMedian=1.-smoothstep(.075-avFilter,.075+avFilter,abs(avSpan-.14));
+    float avShoulder=1.-smoothstep(.09-avFilter,.09+avFilter,abs(avSpan-7.));
+    float avStopBar=(1.-smoothstep(.21-avAA.y,.21+avAA.y,abs(avD.y-18.8)))
+                  *smoothstep(-avFilter,avFilter,avTransverse*sign(avP.y))*(1.-smoothstep(6.9,7.1,avSpan));
+    float avMark=max(avStopBar,max(avShoulder,max(avMedian,avDashLine)));
+    avMark*=avWorn*(1.-smoothstep(.21,.65,avFilter))*smoothstep(16.,18.,avD.y);
+    float avShoulderPave=smoothstep(7.55-avFilter,7.55+avFilter,avSpan);
+    float avKerbstone=1.-smoothstep(.14-avFilter,.14+avFilter,abs(avSpan-7.68));
+    float2 avSlabs=float2(avAlongRoad/.96,(avSpan-7.82)/.48);
+    avSlabs.x+=frac(floor(avSlabs.y)*.5);
+    float2 avJoints=abs(frac(avSlabs+.5)-.5)*float2(.96,.48);
+    float avTileGap=(1.-smoothstep(.002,.013+avFilter,min(avJoints.x,avJoints.y)))*saturate(.029/avFilter);
+    float avSurfaceGrain=.49+.67*avGrit.r+.55*grain.r+.29*avPatch.b;
+    float3 avStreetBase=avBinder*avSurfaceGrain*(1.-.108*avTyre);
+    avStreetBase=lerp(avStreetBase,lerp(float3(.64,.64,.61),float3(.78,.45,.06),avMedian),avMark);
+    float3 avFootway=lerp(float3(.235,.24,.238),float3(.34,.329,.302),avKerbstone);
+    avFootway*=(.55+.52*avGrit.g+.27*avPatch.r)*(1.-.49*avTileGap);
+    color=lerp(color,lerp(avStreetBase,avFootway,avShoulderPave),avAccess);
+    rough=lerp(rough,.618+.23*(avGrit.r-.4)-.11*avRenewed-.17*damp-.073*avTyre+.07*avShoulderPave,avAccess);
+    float3 avSideBump=float3((avGrit.rg-.47)*.22+avRight*(avKerbstone*.12*sign(avTransverse)),0.);
+    bump=normalize(lerp(bump,N+avSideBump-N*dot(N,avSideBump),avAccess));
+}
+if(avMain>0.) {
+    float avY=avD.y;
+    float avSide=sign(avP.y);
+    float avAx=avAA.x, avAy=avAA.y;
+    float avFine=1.-smoothstep(.022,.17,max(avAx,avAy));
+    float avWalk=smoothstep(16.-avAy,16.+avAy,avY);
+    float avLane=3.65;
+    float avTrack=abs(frac(avY/avLane)-.5)*avLane;
+    // Tyres polish the binder. Drive the highlight more strongly than the
+    // albedo, and let the tracks widen and fade over freshly relaid areas.
+    float avWheelDist=abs(avTrack-.81+.23*(avStock.g-.51));
+    float avWheel=(1.-smoothstep(.13,.54+avAy,avWheelDist))*(1.-smoothstep(14.3,14.7,avY));
+    avWheel*=(1.-.66*avRenewed)*(.57+.66*avStock.g);
+    float avRepair=smoothstep(.32,.72,avPatch.b*.65+run.g*.35);
+    float avWear=.46*avGrit.b+.31*grain.b+.23*avPatch.g;
+    float avMix=.47+.68*grain.r+.68*avGrit.r+.22*(avPatch.r-.4);
+    float3 avAsphalt=avBinder*avMix*(1.-.125*avWheel)*lerp(.79,1.15,avRepair);
+    float avRoadRough=.623+.28*(avGrit.r-.4)-.105*avRenewed-.103*avWheel-.12*damp;
+    // Utility trench patches and cast covers interrupt the tyre polish.
+    float avServiceRun=abs(avY-11.3);
+    float avPitX=(frac((avP.x+avSide*5.4)/22.)-.5)*22.;
+    float avPitRange=length(float2(avPitX,avServiceRun));
+    float avValve=1.-smoothstep(.365-avAx,.365+avAx,avPitRange);
+    float avRing=1.-smoothstep(.013,.032+avAy,abs(avPitRange-.31));
+    float avChipOffset=.16*(avGrit.b-.5);
+    float avTrench=(1.-smoothstep(.53+avChipOffset,.63+avChipOffset,avServiceRun))*
+                   smoothstep(.28,.39,avPatch.b);
+    avAsphalt*=1.-.18*avTrench;
+    avAsphalt=lerp(avAsphalt,float3(.082,.076,.063)*(.55+avGrit.r)*(1.-.62*avRing),avValve);
+    avRoadRough=lerp(avRoadRough,.32+.14*avGrit.r,avValve);
+
+    // Nearest crossing, signed in the direction of travel on either carriageway.
+    float avCrossX=avP.x-(avP.x< -28.?-64.:(avP.x<33.?8.:58.));
+    float avDist=abs(avCrossX);
+    float avAlong=avCrossX*avSide;
+    float avBand=1.-smoothstep(2.30-avAx,2.30+avAx,avDist);
+    float avStripe=abs(frac(avY/.96)-.5)*.96;
+    float avZebra=avBand*(1.-smoothstep(.235-avAy,.235+avAy,avStripe))
+                  *(1.-smoothstep(15.40-avAy,15.40+avAy,avY))*(1.-smoothstep(.19,.48,avAy));
+    float avStop=(1.-smoothstep(.20-avAx,.20+avAx,abs(avAlong+4.35)))
+                 *smoothstep(.20-avAy,.20+avAy,avY)*(1.-smoothstep(14.56-avAy,14.56+avAy,avY));
+    float avOffCross=smoothstep(4.56-avAx,4.56+avAx,avDist);
+    float avChip=.029*(avGrit.g-.5)+.014*(grain.b-.6);
+    float avLine=1.-smoothstep(.073-avAy,.073+avAy,avLane*.5-avTrack+avChip);
+    float avDash=1.-smoothstep(1.50-avAx,1.50+avAx,abs(frac((avP.x+2.1)/9.)-.5)*9.);
+    float avBroken=avDash*avLine*smoothstep(2.,3.,avY)*(1.-smoothstep(12.,13.,avY))*avOffCross;
+    float avCurbLine=(1.-smoothstep(.09-avAy,.09+avAy,abs(avY-14.60)+avChip))*(1.-avBand);
+    float avYellow=(1.-smoothstep(.074-avAy,.074+avAy,abs(avY-.15)+avChip))
+                   *smoothstep(2.68-avAx,2.68+avAx,avDist);
+    float avStem=(1.-smoothstep(.105-avAy,.105+avAy,avTrack))* (1.-smoothstep(1.7-avAx,1.7+avAx,abs(avAlong+14.2)));
+    float avTip=smoothstep(-12.60-avAx,-12.60+avAx,avAlong)
+                *(1.-smoothstep(-10.8-avAx,-10.8+avAx,avAlong))
+                *(1.-smoothstep(-avAy-avAx*.32,avAy+avAx*.32,avTrack+.32*(avAlong+10.8)));
+    float avArrow=max(avStem,avTip)*(1.-smoothstep(14.,14.4,avY));
+    float avWhite=max(max(avBroken,avCurbLine),max(avArrow,max(avZebra,avStop)));
+    float avPaint=max(avWhite,avYellow)*smoothstep(.23,.53,avWear-.083*avWheel)
+                  *(1.-smoothstep(.24,.67,avAy))*(1.-smoothstep(90.,95.,avD.x));
+    float3 avInk=lerp(float3(.524,.514,.478),float3(.688,.381,.049),avYellow);
+    avAsphalt=lerp(avAsphalt,avInk*(.55+.55*avWear),avPaint);
+    avRoadRough=lerp(avRoadRough,.37+.17*avGrit.g,avPaint);
+
+    // Gutter bed and individual slotted drains, recessed next to the kerb.
+    float avGutter=smoothstep(15.49-avAy,15.49+avAy,avY);
+    float avDrainX=(frac((avP.x+2.7)/12.)-.5)*12.;
+    float avDrain=(1.-smoothstep(.405-avAx,.405+avAx,abs(avDrainX)))
+                  *(1.-smoothstep(.185-avAy,.185+avAy,abs(avY-15.75)));
+    float avSlot=(1.-smoothstep(.014-avAx,.014+avAx,abs(frac(avDrainX/.068)-.5)*.068))
+                 *(1.-smoothstep(.125-avAy,.125+avAy,abs(avY-15.75)))*avFine;
+    avAsphalt=lerp(avAsphalt,float3(.12,.125,.12)*(.48+.78*grain.g),avGutter);
+    avAsphalt=lerp(avAsphalt,float3(.043,.047,.045)*(1.-.91*avSlot),avDrain);
+    avRoadRough=lerp(avRoadRough,.31+.16*avGrit.b,avGutter);
+
+    // Staggered granite flags, a darker border course and metre kerbstones.
+    float avOuter=avY-16.;
+    float avKerb=1.-smoothstep(.28-avAy,.28+avAy,avOuter);
+    float avRow=(avOuter-.28)/.48;
+    float2 avTile=float2(avP.x/.96+frac(floor(avRow)*.5),avRow);
+    float2 avCell=floor(avTile);
+    float avStone=frac(52.982*frac(dot(avCell,float2(.06711056,.00583715))));
+    float2 avJoint=(frac(avTile)-.5)*float2(.96,.48);
+    float2 avToEdge=float2(.48,.24)-abs(avJoint);
+    float2 avGrout=(1.-smoothstep(.009-avAA,.009+avAA,avToEdge))*saturate(.027/avAA);
+    float avTrim=(1.-smoothstep(.46-avAy,.46+avAy,avOuter-.28))
+                 +1.-smoothstep(.23-avAy,.23+avAy,abs(avOuter-7.72));
+    float3 avFlag=lerp(float3(.214,.222,.224),float3(.307,.285,.249),avStone)
+                  *(.65+.48*grain.g+.22*avGrit.g)*(1.-.38*avTrim);
+    avFlag*=(1.-.54*max(avGrout.x,avGrout.y))*(.56+.47*avPatch.r+.164*avStock.g);
+    float avStoneJoint=abs(frac(avP.x)-.5);
+    float avSeam=(1.-smoothstep(.012-avAx,.012+avAx,avStoneJoint))*saturate(.028/avAx);
+    float avLip=1.-smoothstep(.012-avAy,.051+avAy,min(avOuter,.28-avOuter));
+    float3 avRim=float3(.325,.321,.293)*(.64+.70*avGrit.g)*(1.-.61*avSeam-.17*avLip);
+    avFlag=lerp(avFlag,avRim,avKerb);
+    // Ribbed wayfinding strip links to tactile warning pads at crossings.
+    float avGuides=1.-smoothstep(.18-avAy,.18+avAy,abs(avOuter-3.4));
+    float avPad=avBand*(1.-smoothstep(.30-avAy,.30+avAy,abs(avOuter-.72)));
+    float avLink=(1.-smoothstep(.18-avAx,.18+avAx,avDist))*smoothstep(.45,.55,avOuter)
+                 *(1.-smoothstep(3.38,3.44,avOuter));
+    float avTactile=max(avGuides,max(avPad,avLink));
+    float2 avStud=frac(avP/.066)-.5;
+    float avRidge=lerp(lerp(abs(avStud.y),abs(avStud.x),avLink),length(avStud),avPad);
+    float avRelief=(1.-smoothstep(.12,.27,avRidge))*(1.-smoothstep(.007,.041,max(avAx,avAy)));
+    avFlag=lerp(avFlag,float3(.49,.29,.070)*(.64+.49*avGrit.g+.18*avRelief),avTactile);
+    float2 avFacet=sign(avJoint)*avGrout*(1.-avKerb);
+    avFacet.y=avFacet.y*avSide+avKerb*avLip*sign(avOuter-.14)*avSide;
+    float2 avNormal=(avGrit.rg-.45)*.21+float2(grain.r-.4,grain.b-.59)*.13;
+    avNormal=lerp(avNormal*(1.-.45*avPaint),avNormal*.58+avFacet*.29,avWalk);
+    float3 avOffset=float3(avNormal,0.);
+    // Carry the branch carriageway across the main pavement, while the
+    // central asphalt remains continuous through the junction.
+    float avJunction=avMain*(1.-avAccess*smoothstep(14.1,15.55,avY));
+    bump=normalize(lerp(bump,N+avOffset-N*dot(N,avOffset),avJunction));
+    rough=lerp(rough,lerp(avRoadRough,.53+.19*(avGrit.g-.5)-.08*avKerb,avWalk),avJunction);
+    color=lerp(color,lerp(avAsphalt,avFlag,avWalk),avJunction);
+}

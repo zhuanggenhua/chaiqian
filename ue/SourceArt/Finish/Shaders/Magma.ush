@@ -1,0 +1,65 @@
+// A continuous coordinate across the pool and exposed rock walls, in metres.
+// The broad advection, folded skin and clinker have distinct travel speeds.
+float3 N=normalize(NormalWS.xyz);
+float2 p=(World.xy+World.z*float2(.57,.82))*.01;
+float2 stream=float2(dot(p,float2(.8,.6)),dot(p,float2(-.6,.8)));
+float t=Seconds;
+float2 drift=stream-float2(.32,.047)*t;
+float3 eddy=Texture2DSample(Scan,ScanSampler,drift/46.7).rgb;
+float2 bent=drift+float2(2.3,1.35)*(eddy.gb-float2(.48,.60));
+bent.y+=.65*sin(.44*drift.x+.21*t+.75*eddy.r);
+float3 skin=Texture2DSample(Scan,ScanSampler,bent*float2(.073,.142)).rgb;
+float2 wrinkles=bent+(.62*skin.rg+.24*eddy.br);
+float3 clinker=Texture2DSample(RockMap,RockMapSampler,wrinkles*.174).rgb;
+float3 pores=Texture2DSample(Scan,ScanSampler,wrinkles.yx*.57).rgb;
+float roughRock=saturate(.5+(clinker.g-.50)*3.7);
+float fold=wrinkles.y*3.74+1.73*skin.b+.58*pores.r+.29*t;
+float ridges=.5+.5*cos(fold);
+float3 under=Texture2DSample(Scan,ScanSampler,
+                  (wrinkles+float2(-.53,.07)*t)*float2(.13,.38)).rgb;
+
+// Crack the crust locally and advect the incandescent wake away from the
+// actual interface. No screen-space circles or hit effects on the far wall.
+float4 contacts[2]={Splash0,Splash1};
+float agitation=0.;
+[unroll] for(int k=0;k<2;k++){
+    float4 s=contacts[k];
+    float3 off=World.xyz-s.xyz;
+    off.z*=1.65;
+    float q=length(off)/max(1.,s.w);
+    float active=step(1.,s.w);
+    float wake=1.-smoothstep(.20,1.45,q+.49*(pores.g-.5)+.63*(skin.b-.6));
+    agitation=max(agitation,wake*active);
+}
+
+// Hot channels run between sheared rafts. Secondary rifts open across
+// stretched folds and disappear into older, thicker and darker scoria.
+float crustDepth=dot(eddy.bgr-float3(.60,.48,.52),float3(.49,.60,.37))
+                +.57*(skin.g-.48)+.19*(roughRock-.5)+.17*(pores.b-.60);
+float thin=1.-smoothstep(-.43,.20,crustDepth);
+float fissure=1.-smoothstep(.012,.102,abs(skin.b-.48+.09*(roughRock-.5)));
+float tear=pow(ridges,11.)*smoothstep(.22,.79,under.g+.43*thin);
+float breakout=1.-smoothstep(-.34,-.075,crustDepth-.23*agitation);
+float melt=saturate(max(breakout,max(tear*.88,fissure*(.25+.75*thin)))+
+                    agitation*(.21+.42*under.r));
+float heat=saturate(melt*(.66+.36*under.g+.12*pores.g)+thin*.063);
+float ember=heat*heat;
+float whiteHot=ember*ember*ember;
+float3 lit=float3(.021,.0014,.00045)*(.19+.81*thin)
+    +float3(1.84,.055,.002)*ember+float3(4.83,.92,.026)*whiteHot
+    +float3(2.74,1.43,.24)*whiteHot*whiteHot*whiteHot;
+float3 rock=lerp(float3(.012,.010,.009),float3(.072,.065,.060),
+                 (.16+.84*roughRock)*(.65+.35*pores.r));
+rock=lerp(rock,float3(.104,.017,.004),melt);
+float rough=lerp(.64+.22*pores.b,.28+.13*under.r,melt);
+
+// Relief in cm perturbs the reflected sky and local lights. The actual
+// immersion surface stays at the same elevation as the contact solver.
+float h=(1.-melt)*(5.4*roughRock+3.5*pores.r+4.2*ridges)+6.*crustDepth
+        +melt*1.6*under.g;
+float3 dx=ddx(World.xyz),dy=ddy(World.xyz);
+float3 tx=cross(dy,N),ty=cross(N,dx);
+float det=dot(dx,tx);
+float3 grad=sign(det)*(ddx(h)*tx+ddy(h)*ty)/max(abs(det),1.e-6);
+float3 bump=normalize(N-grad*min(1.,.86*rsqrt(max(1.e-6,dot(grad,grad)))));
+return RESULT;

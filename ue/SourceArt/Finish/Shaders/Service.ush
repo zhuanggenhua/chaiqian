@@ -1,0 +1,220 @@
+// UV0 follows the member. UV1 gives face width in metres + a stable room key.
+// UV2.x gives face height; UV2.y is palette * 16 + CantonStreet::EDetail.
+// All details are attached to the rigid panel, including after a collapse.
+float3 N=normalize(NormalWS.xyz);
+float2 st=UV.xy;
+float span=max(.05,Panel.x);
+float key=frac(Panel.y);
+float ht=Facade.x>.001?Facade.x:2.4;
+float parcel=floor((Facade.y+.1)/16.);
+float style=fmod(max(0.,parcel-1.),3.);
+float detail=floor(Facade.y+.1)-parcel*16.;
+float2 sizeM=float2(span,ht);
+float2 p=st*sizeM;
+// Local coordinates survive detachment. An elevation shares a continuous
+// weather field across slab edges, window surrounds and adjoining bays.
+float3 lotM=Local.xyz*.01;
+float2 elevation=float2(dot(lotM.xy,float2(.064,.079)),lotM.z*.049);
+float2 stock=detail==12.?lotM.xy*float2(.072,.095):elevation;
+float3 ageing=Texture2DSample(Scan,ScanSampler,stock+parcel*float2(.37,.61)).rgb;
+float3 grain=Texture2DSample(Scan,ScanSampler,p/2.35+key).rgb;
+float3 wear=Texture2DSample(Alloy,AlloySampler,p/float2(1.75,3.25)+key).rgb;
+float3 tangent=normalize(abs(N.z)>.98?float3(1,0,0):float3(-N.y,N.x,0));
+float3 up=cross(N,tangent);
+float3 color=float3(.38,.366,.324);
+float rough=.65+.18*grain.b;
+float metal=0.;
+float specular=.42;
+float relief=.09;
+float3 lit=0;
+float2 margin=min(st,1.-st);
+float2 fw=max(fwidth(st),.0001);
+// Compute gradients before divergent control flow. Each vertical sign
+// maps to four 1/8 x 1/8 atlas cells. The wrap between glyphs must not
+// select a mip averaged across the entire character or adjacent names.
+float2 glyphDX=ddx(st)*float2(-1.14/8.,-1.13/2.);
+float2 glyphDY=ddy(st)*float2(-1.14/8.,-1.13/2.);
+float2 footprint=fw*sizeM;
+float2 metricMargin=margin*sizeM;
+float bevel=smoothstep(.001,.009+min(footprint.x,footprint.y),min(metricMargin.x,metricMargin.y));
+float2 slope=grain.rg-.5;
+if(Kind<.5){
+    // Older mosaic-tiled apartments, buff and river-red arcades, pale
+    // offices and newer studio blocks have different palette families.
+    float3 stone=style<.5?float3(.256,.343,.305):style<1.5?float3(.386,.301,.205):float3(.423,.398,.358);
+    if(parcel>=4.&&parcel<=6.)stone=style<.5?float3(.39,.412,.421):float3(.53,.49,.408);
+    if(parcel>=7.&&parcel<=9.)stone=style<.5?float3(.355,.141,.078):float3(.515,.396,.228);
+    if(parcel>=10.)stone=style<.5?float3(.348,.43,.415):style<1.5?float3(.46,.384,.287):float3(.342,.293,.26);
+    if(detail==11.)stone=float3(.45,.438,.397);
+    if(detail==0.)stone=lerp(float3(.258,.258,.239),stone,.35);
+    float flat=smoothstep(.68,.96,N.z);
+    float2 pitch=detail==1.?float2(.257,.119):detail==2.?float2(1.53,1.08):float2(1.27,.76);
+    float2 grid=p/pitch;
+    if(detail==1.&&parcel>=7.)grid.x+=.5*fmod(floor(grid.y),2.);
+    float2 joint=frac(grid+.5)-.5;
+    float2 filterWidth=footprint/pitch;
+    float2 seam=(1.-smoothstep(.002,.005+footprint,abs(joint)*pitch))*(1.-smoothstep(.10,.37,filterWidth));
+    float segment=frac(dot(floor(grid),float2(.7183,.337))+key);
+    float runoff=Texture2DSample(Scan,ScanSampler,p*float2(1.81,.16)+key).g;
+    // Rain trails start below slab ends. The scale of the staining follows
+    // the panel rather than the floor, so it stays put on released pieces.
+    float wash=(1.-smoothstep(.012,.16,metricMargin.x))*.24+.36*st.y*st.y;
+    float drip=smoothstep(.34,.72,runoff+.31*(grain.b-.5))*smoothstep(.18,.95,st.y);
+    float dirt=lerp(1.,.37+.56*runoff,wash+.12)*(1.-.24*drip);
+    float patina=smoothstep(.24,.70,.67*ageing.g+.33*ageing.r);
+    float risingDamp=1.-smoothstep(.16,1.18+.95*ageing.b,lotM.z);
+    dirt*=lerp(.77,1.07,patina)*(1.-.36*risingDamp);
+    float grout=max(seam.x,seam.y)*(detail==2.?.16:.43);
+    color=stone*(.61+.49*grain.r+.13*grain.g)*(.95+.10*key)*dirt;
+    color*=1.+(segment-.5)*(detail==1.?.19:.069)*(1.-smoothstep(.1,.36,max(filterWidth.x,filterWidth.y)));
+    color*=(1.-grout)*(.76+.24*bevel);
+    color*=lerp(float3(.88,.86,.83),float3(1.,.985,.96),grain.g);
+    // The roof is the largest uninterrupted surface in the pilot view.
+    // Keep the sheet runs, drying patches and welds continuous through
+    // all 16 bays. A released slab keeps the same portion of the membrane.
+    if(detail==12.){
+        float2 sheet=lotM.xy/float2(1.14,7.45);
+        sheet.y+=frac(floor(sheet.x)*.43);
+        float2 edgeDist=abs(frac(sheet+.5)-.5)*float2(1.14,7.45);
+        float2 weld=(1.-smoothstep(.016,.038+footprint,edgeDist))*saturate(.093/footprint);
+        float lap=max(weld.x,weld.y);
+        float roll=frac(dot(floor(sheet),float2(.673,.317))+.11*parcel);
+        float age=smoothstep(.26,.70,ageing.r*.62+ageing.g*.38);
+        float wet=flat*smoothstep(.53,.78,ageing.b*.67+ageing.g*.33)*(1.-lap);
+        float3 membrane=lerp(float3(.063,.075,.081),float3(.194,.196,.176),age);
+        color=membrane*(.77+.21*roll+.23*grain.r)*(1.-.43*lap)*(1.-.36*wet);
+        rough=lerp(.71+.17*(grain.b-.59)-.136*lap,.18+.09*grain.g,wet);
+        specular=.49;
+        slope=(grain.rg-float2(.515,.481))*.78+weld*sign(frac(sheet+.5)-.5)*.59;
+        relief=.092-.053*wet;
+    }else{
+        // Unglazed mortar and porous stucco stay matte even on upward
+        // faces. Water collects on the exposed sills and cornice only.
+        float film=flat*step(10.5,detail)*smoothstep(.57,.81,ageing.g*.68+grain.g*.32)*(1.-grout);
+        color*=lerp(1.,.76,film);
+        rough=clamp(.64+.17*grain.b+.12*grout-.06*patina-.11*risingDamp,.44,.91);
+        rough=lerp(rough,.26+.13*grain.b,film);
+        slope+=sign(joint)*seam*.42;
+        relief*=1.-.56*film;
+    }
+}else if(Kind<2.5){
+    // Recessed dark interiors with independently occupied tenancy bays.
+    // Frames are modelled in the mesh. Keep exterior reflection in the BRDF.
+    float office=step(1.5,Kind);
+    float shop=detail==9.?1.:0.;
+    float seed=frac(key*19.71+parcel*.36);
+    float2 ray=-float2(dot(tangent,ViewDir.xyz),dot(up,ViewDir.xyz))/max(.16,abs(dot(N,ViewDir.xyz)));
+    float2 shift=ray*lerp(2.9,5.1,office)/sizeM;
+    float2 solve=lerp(1000.,(step(0.,shift)-st)*sign(shift)/max(.0001,abs(shift)),step(.0001,abs(shift)));
+    float depth=saturate(min(solve.x,solve.y));
+    float2 back=saturate(st+shift*depth);
+    float frame=smoothstep(.011,.032+min(.02,footprint.x),metricMargin.x)*smoothstep(.012,.036+min(.02,footprint.y),metricMargin.y);
+    float3 tint=style<.5?float3(.036,.049,.051):style<1.5?float3(.049,.054,.065):float3(.042,.039,.035);
+    float flick=frac(key*53.21+parcel*.513);
+    float2 sideHit=step(solve,1.)*step(solve,solve.yx);
+    float floorHit=sideHit.y*step(back.y,.1);
+    float ceilHit=sideHit.y*(1.-floorHit);
+    float wallHit=1.-sideHit.x-sideHit.y;
+    float ambient=lerp(.41,.97,seed)*(.56+.44*smoothstep(.005,.25,min(back.x,1.-back.x)+sideHit.x));
+    float3 plaster=lerp(float3(.11,.094,.076),float3(.074,.082,.079),flick);
+    float3 room=plaster*ambient*(.51+.47*sideHit.x+.90*ceilHit+.28*floorHit);
+    // Separate planes for rear dividers, joinery and window treatments.
+    // Distinct parallax gives a sense of relief as the camera strafes.
+    float post=1.-smoothstep(.014,.023+fw.x,abs(back.x-(.21+.56*flick)));
+    room*=1.-.64*post*wallHit;
+    float2 desk=st+shift*.38;
+    float deskWidth=abs(desk.x-.24-.42*flick);
+    float deskHit=step(.38,depth)*(1.-smoothstep(.17,.19+fw.x,deskWidth))
+                  *(1.-smoothstep(.18,.22+fw.y,desk.y));
+    float shadeLine=1.-smoothstep(.016,.03+fw.y,abs(desk.y-.19));
+    room=lerp(room,float3(.029,.019,.011)+shadeLine*.061,deskHit);
+    float2 cloth=st+shift*.046;
+    float reveal=step(.046,depth);
+    float edge=min(cloth.x-(.06+.34*flick),1.-cloth.x-(.075+.27*frac(seed*8.43)));
+    float fabric=(1.-smoothstep(-fw.x,fw.x,edge))*step(.21,seed)*(1.-office)*reveal;
+    float folds=.78+.20*cos(cloth.x*span*40.+sin(p.x*6.))*(1.-smoothstep(.018,.082,footprint.x));
+    float draw=.09+.82*frac(seed*6.13);
+    float blind=step(.28,seed)*smoothstep(draw-fw.y,draw+fw.y,cloth.y)*office*(1.-shop)*reveal;
+    float slats=.81+.19*cos(cloth.y*ht*70.)*(1.-smoothstep(.023,.068,footprint.y));
+    float3 lining=lerp(float3(.33,.269,.203),float3(.225,.229,.211),step(.58,seed));
+    room=lerp(room,lining*folds*(.61+.34*cloth.y),fabric);
+    room=lerp(room,lining*slats,blind);
+    float3 lamp=flick>.71?float3(.86,.932,1.):float3(1.,.675,.346);
+    float occ=max(.87*shop,step(.75,flick)*step(seed,.75));
+    float fixture=(1.-smoothstep(.1,.116+fw.x,abs(back.x-.49)))*ceilHit
+                  *(1.-smoothstep(.06,.081+fw.y,abs(depth-.61)));
+    float facing=saturate(abs(dot(N,ViewDir.xyz)));
+    float runoff=Texture2DSample(Scan,ScanSampler,p*float2(3.5,.18)+key).g;
+    float transmission=smoothstep(.04,.58,facing)*(.78+.15*seed);
+    float openView=1.-max(fabric,blind);
+    // Bright interior cloth sits behind the glass, not in direct sun on
+    // the outside. Separate through-colour from the live reflected sky.
+    float3 through=lerp(tint,room,transmission)*float3(.57,.645,.74)*(.8+.31*runoff);
+    color=lerp(float3(.018,.019,.021),through,frame);
+    lit=Power*frame*lamp*occ*transmission*(.112+.92*fixture)*openView;
+    float residue=smoothstep(.41,.81,.65*ageing.g+.35*runoff);
+    rough=lerp(.4,.057+.056*residue+.038*flick+.018*grain.g,frame);
+    // UE maps specular 0.5 to dielectric F0 = .04. The office coating
+    // has the greater reflectance. Neither glass type is a metal.
+    specular=lerp(.5,.574+.18*office,frame);
+    metal=.67*(1.-frame);
+    slope=(st-.5)*(.72+.53*seed)+(grain.rg-.5)*.21;
+    relief=.021;
+}else{
+    specular=.5;
+    color=float3(.072,.099,.113)*(.62+.66*wear.r+.28*(1.-bevel));
+    rough=.28+.29*wear.g;
+    metal=.71-.24*wear.b;
+    relief=.044;
+    slope=wear.rg-.5;
+    if(detail==3.||detail==11.){
+        color=style<.5?float3(.082,.136,.141):style<1.5?float3(.201,.15,.099):float3(.207,.229,.248);
+        color*=.72+.53*wear.g;
+        metal=.42;
+    }else if(detail==5.){
+        // Fan aperture, grille and service side in an enamel casing.
+        float2 xy=(st-float2(.393,.5))*sizeM;
+        float radius=length(xy);
+        float fan=(1.-smoothstep(.221,.245+footprint.y,radius))*step(.68,span)*step(.52,ht);
+        float ribs=smoothstep(.62,.85,frac(p.y*46.))*(1.-smoothstep(.007,.024,footprint.y));
+        float hub=1.-smoothstep(.056,.078+footprint.y,radius);
+        color=float3(.56,.522,.449)*(.64+.48*wear.g)*lerp(1.,.16+.39*ribs+.5*hub,fan);
+        color*=1.-.62*step(.76,st.x)*step(.10,st.y)*step(st.y,.91);
+        metal=.135;
+        rough=.57;
+    }else if(detail==13.&&span>.85&&ht>2.){
+        // Vertical street blade. Read the horizontal atlas one glyph at a time.
+        float id=floor(frac(parcel*.713)*16.);
+        float2 tile=float2(fmod(id,2.),floor(id*.5));
+        float2 label=(.5-st)*float2(1.14,1.13)+.5;
+        float2 glyph=float2((label.x+floor(min(3.999,label.y*4.)))*.25,frac(label.y*4.));
+        float ink=Signs.SampleGrad(SignsSampler,(tile+glyph)/float2(2.,8.),glyphDX,glyphDY).r;
+        ink=smoothstep(.13,.69,ink);
+        ink*=step(max(abs(label.x-.5),abs(label.y-.5)),.5);
+        float brass=1.-smoothstep(.015,.04+min(footprint.x,footprint.y),min(metricMargin.x,metricMargin.y));
+        color=lerp(lerp(float3(.29,.021,.012),float3(.008,.076,.069),step(1.5,style)),float3(.86,.728,.475),max(ink,brass));
+        lit=Power*ink*float3(.39,.27,.15);
+        metal=.23;
+        rough=.33;
+    }else if(detail==7.&&span>.77&&ht>.4){
+        float id=floor(frac(key*4.3+parcel*.713)*16.);
+        float2 tile=float2(fmod(id,2.),floor(id*.5));
+        float aspect=span/max(.1,ht);
+        float2 label=(.5-st)*float2(max(1.,aspect/4.8),max(1.,4.8/aspect))+.5;
+        float ink=Texture2DSample(Signs,SignsSampler,(tile+saturate(label))/float2(2.,8.)).r;
+        ink*=step(max(abs(label.x-.5),abs(label.y-.5)),.5);
+        color=fmod(id,4.)<1.?float3(.406,.053,.024):fmod(id,4.)<2.?float3(.024,.104,.084):fmod(id,4.)<3.?float3(.028,.066,.139):float3(.093,.042,.021);
+        color=lerp(color,float3(.886,.801,.608),ink);
+        metal=.11;
+        rough=.45;
+    }else if(detail==8.){
+        float louvre=.25+.6*smoothstep(.03,.68,frac(p.y*12.));
+        color*=lerp(louvre,.56,smoothstep(.03,.079,footprint.y));
+    }else if(detail==10.){
+        float2 bars=step(.81,frac(p*float2(9.,2.8)));
+        float screen=lerp(max(bars.x,bars.y),.27,smoothstep(.025,.09,footprint.x));
+        color=lerp(float3(.031,.051,.064),float3(.314,.354,.346),screen);
+    }
+}
+float3 bump=normalize(N+relief*(slope.x*tangent+slope.y*up));
+return RESULT;
