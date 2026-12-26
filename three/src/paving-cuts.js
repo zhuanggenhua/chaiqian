@@ -182,6 +182,34 @@ function joint(site,i,k){
   return site.ring
 }
 
+// Only the world-space Voronoi cells are independent of the detonation.
+// Start in the centre so even a short flight warms the most likely cells.
+// A missile intercepted early simply discards its cursor. fracturePaving
+// still clips against the actual hit and computes any missing joint there.
+export function warmPaving({x,z},radius){
+  const centreX=Math.floor(x/pitch),centreZ=Math.floor(z/pitch)
+  const reach=radius+2*extent
+  let left=(2*Math.ceil(reach/pitch)+1)**2
+  let i=0,k=0,di=0,dk=-1
+  return function advance(){
+    if(!left)return false
+    const until=performance.now()+.45
+    // The count bound also spreads work on browsers with coarse clocks.
+    for(let n=0;n<64;n++){
+      const u=centreX+i,v=centreZ+k,site=seed(u,v)
+      if(!site.ring&&(site.x-x)**2+(site.z-z)**2<=reach*reach)joint(site,u,v)
+      // Turn at the four corners of an expanding square spiral.
+      if(i===k||(i<0&&i===-k)||(i>0&&i===1-k)){
+        const next=-dk
+        dk=di;di=next
+      }
+      i+=di;k+=dk
+      if(!--left||performance.now()>=until)break
+    }
+    return left>0
+  }
+}
+
 export function fracturePaving(edit,emit){
   if(!edit)return 0
   const {i0,k0,width,step}=edit

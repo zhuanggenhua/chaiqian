@@ -9,7 +9,20 @@ export function pavingBatch(root,field,rock,parts,name,moving){
   mesh.frustumCulled=false
   mesh.visible=false
   root.add(mesh)
-  let capacity=0,dirty=true
+  let capacity=0,dirty=true,vertices=0
+  // Set iteration preserves insertion order. A sleeping plate can only
+  // change pose after removal, which invalidates the whole packed prefix.
+  const landed=[]
+  function append(item){if(!dirty)landed.push(item)}
+  function changed(){dirty=true;landed.length=0}
+  function upload(attr,from,end){
+    // Several blasts can run before the next render. Keep pending writes
+    // from earlier calls in that frame, clipped to the live draw range.
+    const begin=Math.min(from*attr.itemSize,attr.updateRanges[0]?.start??Infinity)
+    attr.clearUpdateRanges()
+    attr.addUpdateRange(begin,end*attr.itemSize-begin)
+    attr.needsUpdate=true
+  }
   const matrix=new T.Matrix4()
   function allocate(required){
     if(required<=capacity)return
@@ -24,35 +37,58 @@ export function pavingBatch(root,field,rock,parts,name,moving){
     }
     g.setIndex(new T.BufferAttribute(new Uint32Array(capacity*2),1))
   }
-  function rebuild(){
-    let sides=0,caps=0
-    for(const item of parts){
-      sides+=item.ring.length
-      caps+=3*(item.ring.length-2)
+  function update(){
+    if(!dirty&&!moving&&!landed.length)return
+    mesh.visible=parts.size>0
+    if(!mesh.visible){vertices=0;changed();return}
+    let entries=dirty||moving?parts:landed
+    let first=dirty||moving?0:vertices
+    const topology=dirty||landed.length>0
+    if(topology){
+      let required=first
+      for(const item of entries)required+=6*item.ring.length
+      if(required>capacity){
+        allocate(required)
+        first=0;entries=parts
+      }
+      rebuild(entries,first)
+      vertices=required
     }
-    allocate(6*sides)
+    dirty=false
+    pose(entries,first)
+    landed.length=0
+  }
+  function rebuild(entries,first){
     const g=mesh.geometry,{uv,color}=g.attributes,indices=g.index.array
     const road=field.paving
     mesh.material[0]=road?.mat??rock
-    let base=0,cap=0,stone=caps
-    for(const item of parts){
+    const oldCaps=first?g.groups[0].count:0,oldCount=first?g.drawRange.count:0
+    let caps=oldCaps
+    for(const item of entries)caps+=3*(item.ring.length-2)
+    // Grow the cap range in-place. Only the old stone INDEX stream moves.
+    if(first)indices.copyWithin(caps,oldCaps,oldCount)
+    let base=first,cap=oldCaps,stone=caps+oldCount-oldCaps
+    for(const item of entries){
       const {ring,thick,source}=item,n=ring.length
-      let along=0
+      // Keep a spatially continuous aggregate texture on the underside,
+      // even when the old slab splits and each half gets a new origin.
+      const tone=.86+.12*Math.sin(1.73*source.x-2.11*source.z)
+      let along=source.x*.31+source.z*.79
       for(let i=0;i<n;i++){
         const a=ring[i],b=ring[(i+1)%n],k=base+i*2,s=base+n*2+i*4
         const len=Math.hypot(b.x-a.x,b.z-a.z)
         const u=road ? .5+(source.x+a.x-road.x)/road.w : a.x
         const v=road ? .5-(source.z+a.z-road.z)/road.d : a.z
-        uv.setXY(k,u,v);uv.setXY(k+1,a.x*.45,a.z*.45)
-        color.setXYZ(k,1,1,1);color.setXYZ(k+1,.56,.53,.50)
+        uv.setXY(k,u,v);uv.setXY(k+1,(source.x+a.x)*.45,(source.z+a.z)*.45)
+        color.setXYZ(k,tone,tone,tone);color.setXYZ(k+1,.65,.57,.47)
         if(i>1){
           indices[cap++]=base;indices[cap++]=k;indices[cap++]=k-2
           indices[stone++]=base+1;indices[stone++]=k-1;indices[stone++]=k+1
         }
         for(let j=0;j<4;j++){
-          const high=j===1||j===2,l=high ? .94 : .59
+          const high=j===1||j===2,l=high ? .52 : 1.08
           uv.setXY(s+j,(along+(j>=2?len:0))*.63,high?thick*1.6:0)
-          color.setXYZ(s+j,l,l*.97,l*.91)
+          color.setXYZ(s+j,l*tone,l*tone*(high?1.17:.96),l*tone*(high?1.32:.84))
         }
         indices[stone++]=s;indices[stone++]=s+1;indices[stone++]=s+2
         indices[stone++]=s;indices[stone++]=s+2;indices[stone++]=s+3
@@ -64,17 +100,12 @@ export function pavingBatch(root,field,rock,parts,name,moving){
     g.addGroup(0,caps,0)
     g.addGroup(caps,stone-caps,1)
     g.setDrawRange(0,stone)
-    uv.needsUpdate=color.needsUpdate=g.index.needsUpdate=true
+    upload(uv,first,base);upload(color,first,base);upload(g.index,oldCaps,stone)
   }
-  function update(){
-    if(!dirty&&!moving)return
-    mesh.visible=parts.size>0
-    if(!mesh.visible)return
-    if(dirty)rebuild()
-    dirty=false
+  function pose(entries,first){
     const {position,normal}=mesh.geometry.attributes
-    let base=0
-    for(const {p,q,ring,thick} of parts){
+    let base=first
+    for(const {p,q,ring,thick} of entries){
       const m=matrix.makeRotationFromQuaternion(q).elements,n=ring.length
       const dx=m[4]*thick*.5,dy=m[5]*thick*.5,dz=m[6]*thick*.5
       for(let i=0;i<n;i++){
@@ -97,7 +128,7 @@ export function pavingBatch(root,field,rock,parts,name,moving){
       }
       base+=6*n
     }
-    position.needsUpdate=normal.needsUpdate=true
+    upload(position,first,base);upload(normal,first,base)
   }
-  return {update,changed(){dirty=true},draws:()=>mesh.visible?mesh.geometry.groups.length:0}
+  return {update,changed,append,draws:()=>mesh.visible?mesh.geometry.groups.length:0}
 }

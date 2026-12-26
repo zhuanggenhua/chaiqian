@@ -107,6 +107,15 @@ export function rainSurface(material,base){
             vec3 pool=texture2D(Scan,World.xy/vec2(2910.,1850.)+vec2(.47,.11)).rgb;
             float low=smoothstep(.521,.683,.39*pool.r+.42*pool.b+.12*run.g+.07*grain.g+.09*(run.r-.5));
             float film=(.024+.93*low*low)*smoothstep(.79,.965,N.z);
+            #ifdef USE_COLOR
+              // Uncut road and the live lip are white. Torn asphalt keeps
+              // survey markings but loses its surface film unevenly.
+              float torn=clamp(4.*(1.-vColor.r),0.,1.);
+              float powder=torn*smoothstep(.21,.78,.63*grain.r+.37*run.g);
+              film*=1.-torn;
+              color=mix(color*vColor.r,vec3(.148,.115,.086)*(.56+grain.b),.66*powder);
+              rough=mix(rough,.94,powder);
+            #endif
             roughnessFactor=mix(rough,.079+.058*grain.r,film);
             diffuseColor.rgb=color*(1.-.24*film);
             normal=transformDirection(normalize(mix(bump,N,film)).xzy,viewMatrix);

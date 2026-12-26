@@ -78,7 +78,7 @@ export function roadDebris(root,field,rock,fx){
     }
     stats.landings++
     if(parent)stats.stacked++
-    ground.changed();air.changed()
+    ground.append(item);air.changed()
   }
   function lift(item){
     for(const id of item.keys){

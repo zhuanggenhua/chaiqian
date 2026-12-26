@@ -1,6 +1,6 @@
 import {avenue} from './avenue-light.js'
 import {makeAvenueProps} from './avenue-props.js'
-import {parcels,parcelMass,updateFoundation,bearing,lotBoxes,blastMembers,sections,bend,seam,torn,crush} from './avenue-structure.js'
+import {parcels,parcelMass,updateFoundation,bearing,lotBoxes,blastMembers,sections,bend,seam,torn,crush,compressionSeat} from './avenue-structure.js'
 import {makeLandmark} from './landmark.js'
 import {shaftsFor} from './shafts.js'
 import * as T from 'three'
@@ -52,9 +52,18 @@ function build(x,z,levels,w,d,style,mats,section,base=0,parcel=null) {
   b.members=b.cells.flatMap(c=>c.members)
   for(const p of b.members)b.bounds.union(p.bounds)
   for(const p of b.members)p.original=p.bounds.clone()
-  if(parcel)for(const c of b.cells){
-    c.bounds=new B()
-    for(const p of c.members)c.bounds.union(p.bounds)
+  if(parcel){
+    // Only fixed cells bear a static seat, so these original row bounds
+    // remain conservative after detachment. Include cantilevered panels.
+    b.bearingRows=[]
+    for(const c of b.cells){
+      if(c.i===0)b.bearingRows.push({bounds:new B(),cells:[]})
+      const row=b.bearingRows.at(-1)
+      c.bounds=new B()
+      for(const p of c.members)c.bounds.union(p.bounds)
+      row.cells.push(c)
+      row.bounds.union(c.bounds)
+    }
   }
   return b
 }
@@ -109,7 +118,7 @@ export function support(b){
 
 export function makeDistrict(parent,physics,fx,impact){
   const landmark=makeLandmark(parent,physics,fx)
-  const mats=makeMaterials(), buildings=[], clusters=new Set()
+  const mats=makeMaterials(), buildings=[], clusters=new Set(), folds=new Set()
   const sight=makeSight(mats,buildings)
   const props=avenue?makeAvenueProps(parent,physics,fx):null
   const stats={bodyStrikes:0,bodyBroken:0,detached:0,secondary:0,shattered:0,
@@ -119,6 +128,7 @@ export function makeDistrict(parent,physics,fx,impact){
   function event(type,data){
     const item={type,t:+clock.toFixed(3),...data}
     stats.sequence.push(item)
+    return item
   }
   const root=new T.Group()
   parent.add(root)
@@ -154,7 +164,7 @@ export function makeDistrict(parent,physics,fx,impact){
       for(const p of b.members)for(const part of p.parts)if(part.patch)discardPatch(part)
       b.group.traverse(o=>{if(o.isInstancedMesh){o.dispose();if(b.parcel&&o!==b.pad)o.geometry.dispose()}})
     }
-    root.clear();clusters.clear();buildings.length=0
+    root.clear();clusters.clear();folds.clear();buildings.length=0
     root.add(shards);rubble.reset()
     for(const key of Object.keys(stats))if(key!=='sequence')stats[key]=0
     clock=serial=stats.sequence.length=0
@@ -183,18 +193,13 @@ export function makeDistrict(parent,physics,fx,impact){
   }
   // One static compound per building. Only rebuild a building whose load path changed.
   function rebuildFixed(b){
-    if(b.fixed)physics.remove(b.fixed)
-    b.fixed=null
     const pos=new V(b.x,0,b.z)
     const boxes=b.parcel?lotBoxes(b.cells.filter(c=>!c.dynamic&&!c.vacant),pos,false).concat(b.baseBoxes):[]
     if(!b.parcel)for(const c of b.cells)if(!c.dynamic){
       if(c.slab.alive)boxes.push({offset:new V(c.x,c.y+H-.17,c.z).sub(pos),size:new V(c.dx-.02,.34,c.dz-.02)})
       if(c.pillar.alive)boxes.push({offset:new V(c.x,c.y+1.63,c.z).sub(pos),size:new V(.69,3.26,.69)})
     }
-    if(boxes.length){
-      b.fixed=physics.add({pos,boxes,mass:0})
-      b.fixed.building=b
-    }
+    b.fixed=physics.replaceFixed(b.fixed,pos,boxes,b)
   }
   function hit(p,amount,point,show=true){
     if(!p.alive)return
@@ -207,7 +212,7 @@ export function makeDistrict(parent,physics,fx,impact){
     }else scorch(p)
     if(!p.cell.dynamic&&(['pillar','slab'].includes(p.kind)||p.cell.b.parcel&&!p.alive))p.cell.b.dirty=true
   }
-  function spawn(cells,source,from=null){
+  function spawn(cells,source,from=null,split=false){
     const pos=new V(), boxes=[]
     let mass=0
     for(const c of cells){
@@ -253,9 +258,18 @@ export function makeDistrict(parent,physics,fx,impact){
     const handle=physics.add({pos,boxes,mass,rot:from?.rot,velocity,spin})
     Object.assign(handle,{cells,mass,pivot,age:0,transform:new M(),lastImpact:-1})
     if(street){
-      handle.serial=++serial;handle.sections=sections(cells)
-      handle.generation=from?1+from.generation:0
-      handle.reaction=0;handle.previousY=velocity.y
+      handle.serial=++serial;handle.sections=sections(cells,from?.sections)
+      handle.generation=from?from.generation+Number(split):0
+      handle.reaction=from?.reaction??0
+      handle.bearingForce=from?.bearingForce.clone()??new V()
+      handle.previousVelocity=velocity.clone()
+      if(from){
+        // A change of collision shape cannot erase the impulse that
+        // caused it, the existing support load or the age of that load.
+        handle.previousVelocity.add(from.previousVelocity).sub(from.velocity)
+        handle.age=from.age
+        handle.lastImpact=from.lastImpact
+      }
       stats.largest=Math.max(stats.largest,cells.length)
       event('release',{id:serial,from:from?.serial??null,site:street.lot.x,bays:cells.length})
     }
@@ -281,7 +295,15 @@ export function makeDistrict(parent,physics,fx,impact){
     clusters.delete(g)
     physics.remove(g)
     for(const c of g.cells)c.dynamic=null
-    for(const cells of pieces)spawn(cells,point,g)
+    for(const cells of pieces)spawn(cells,point,g,pieces.length>1)
+    // Replacing the collider of one bay does not release a surviving
+    // bearing on another. Reattach it only to its actual moving member.
+    const anchor=g.seam?.moving
+    const child=anchor?.cell.dynamic
+    if(anchor?.alive&&child){
+      child.seam=g.seam
+      physics.pin(child,g.seam.point,g.seam.axis)
+    }else if(anchor)event('unpin',{id:g.serial,reason:'seat'})
   }
   function fracture(g,point,force,rebuild=false){
     if(!clusters.has(g))return
@@ -314,32 +336,74 @@ export function makeDistrict(parent,physics,fx,impact){
     if(pieces.length>1)stats.secondary++
     replaceBody(g,point,pieces)
   }
-  function sever(joint,point,rack){
+  function sever(joint,rack,preserve){
     for(const c of joint.piers){
-      hit(c.pillar,c.pillar.hp,point,false)
+      if(c!==preserve)hit(c.pillar,c.pillar.hp,center(c.pillar),false)
       for(const p of c.members)if(p.alive&&p.kind==='glass')hit(p,32*rack,center(p),false)
+    }
+  }
+  // Folded halves are real Ammo bodies. A surviving compression pier
+  // carries their common edge while gravity and impacts rotate the two
+  // spans independently. An intervening re-hit can replace either body.
+  function bindFold(s){
+    const upper=s.cell.dynamic,lower=s.cell.below.dynamic
+    if(!upper||!lower||upper===lower||!s.cell.pillar.alive||!s.cell.below.slab.alive)return false
+    if(upper===s.upper&&lower===s.lower)return true
+    const at=s.point.clone().applyMatrix4(lower.transform)
+    const limit=[.03,.03,.03]
+    limit[s.axis]=Math.PI*.45
+    s.link=physics.link(lower,upper,at,limit.map(a=>-a),limit)
+    s.upper=upper;s.lower=lower
+    return true
+  }
+  function checkFolds(){
+    for(const s of folds){
+      const p=s.cell.pillar,slab=s.cell.below.slab
+      const joined=bindFold(s)
+      const angle=s.upper.rot.angleTo(s.lower.rot)
+      if(angle>s.maximum){
+        s.maximum=angle
+        s.record.maxAngle=+T.MathUtils.radToDeg(angle).toFixed(2)
+      }
+      const rating=Math.min(p.hp/p.max,slab.hp/slab.max)
+      // Opening across the pier at this angle consumes the remaining
+      // depth of its slab seat. Shortening either seat weakens the fold.
+      const depth=slab.original.max.y-slab.original.min.y
+      if(joined&&2*s.width*Math.sin(angle*.5)<depth*rating)continue
+      physics.unlink(s.link)
+      folds.delete(s)
+      event('tear',{id:s.id,level:s.cell.k,angle:+T.MathUtils.radToDeg(angle).toFixed(2),
+        reason:joined?'opening':'seat'})
+      if(!joined)continue
+      const point=s.point.clone().applyMatrix4(s.upper.transform)
+      hit(p,p.hp,point,false)
+      fx.cue('crush',point,.75)
+      fx.dust(point,1.65)
+      replaceBody(s.upper,point,connected(s.upper.cells))
     }
   }
   function carryLoads(contacts,dt){
     const loads=new Map()
     for(const {a,b,seats} of contacts){
       if(!seats)continue
-      const fixed=a.building?a:b,loose=fixed===a?b:a
-      if(loose.age<.08)continue
+      const fixed=a.building?a:b
       for(const {point,impulse,closing} of seats){
         const blow=closing>.85,energy=.5*impulse*closing
         const radius=blow?T.MathUtils.clamp(.36+.034*Math.sqrt(energy),.38,2.35):.55
-        for(const c of fixed.building.cells){
-          if(c.vacant||c.dynamic||c.bounds.distanceToPoint(point)>=radius)continue
-          for(const p of c.members){
-            if(!p.alive)continue
-            const fall=1-p.bounds.distanceToPoint(point)/radius
-            if(fall<=0)continue
-            const limit=p===c.slab?42:p===c.pillar?145:9
-            let load=loads.get(p)
-            if(!load){load={loss:0,reaction:0,point};loads.set(p,load)}
-            if(blow)load.loss+=Math.min(240,energy*36/limit)*fall
-            else load.reaction+=impulse*fall/(9.81*dt*limit)
+        for(const row of fixed.building.bearingRows){
+          if(row.bounds.distanceToPoint(point)>=radius)continue
+          for(const c of row.cells){
+            if(c.vacant||c.dynamic||c.bounds.distanceToPoint(point)>=radius)continue
+            for(const p of c.members){
+              if(!p.alive)continue
+              const fall=1-p.bounds.distanceToPoint(point)/radius
+              if(fall<=0)continue
+              const limit=p===c.slab?42:p===c.pillar?145:9
+              let load=loads.get(p)
+              if(!load){load={loss:0,reaction:0,point};loads.set(p,load)}
+              if(blow)load.loss+=Math.min(240,energy*36/limit)*fall
+              else load.reaction+=impulse*fall/(9.81*dt*limit)
+            }
           }
         }
       }
@@ -354,32 +418,41 @@ export function makeDistrict(parent,physics,fx,impact){
   }
   function streetImpact(g,other,point,normal,impulse,closing){
     const delta=impulse/Math.max(.001,g.mass)
-    if(g.age<=.115||closing<=1.7||delta<=.18)return
+    if(closing<=1.7||delta<=.18)return
     stats.buildingContacts++
     event('impact',{id:g.serial,site:g.cells[0].b.parcel.lot.x,other:other?.serial??null,
       bays:g.cells.length,impulse:+impulse.toFixed(3),speed:+closing.toFixed(3)})
+    // Meter physical contact dust per site. A wall scrape must not
+    // silence a floor strike just because its sound is still playing.
+    const plume=fx.contactDust?.(point,{normal,impulse,closing,ground:!!other?.ground,
+      concrete:!!(other?.building||other?.sections),bays:g.cells.length,center:g.pos})
     if(g.age-g.lastImpact>.25){
       g.lastImpact=g.age
       const energy=Math.min(1,closing*Math.sqrt(impulse)/60)
       fx.cue('rubble',point,energy)
-      fx.dust(point,1.1+energy*4.9);fx.chips(point,18,false)
+      if(!plume)fx.dust(point,1.1+energy*4.9)
+      fx.chips(point,18,false)
       impact(point,energy)
     }
     const hard=g.cells.length===1?closing>7.4&&delta>1.6:
       closing>2.55+Math.min(g.generation,3)*.96&&delta>.32
     if(!hard)return
     const before=stats.shattered
-    const {toe,back,failure}=crush(g,point,closing,normal,delta,(p,hp)=>hit(p,hp,center(p),false))
-    if(failure){
+    const {remaining,failure}=crush(g,point,closing,normal,delta,(p,hp)=>hit(p,hp,center(p),false))
+    g.sections=remaining
+    // A contact patch that has already severed a span cannot transmit
+    // the same impulse a second time through the disconnected frame.
+    const separated=before!==stats.shattered?connected(g.cells):null
+    if(failure&&(!separated||separated.length===1)){
       const {joint,ratio}=failure
       const edge=joint.center.clone().applyMatrix4(g.transform)
-      sever(joint,edge,Math.min(1,(ratio-1)*.65))
+      sever(joint,Math.min(1,(ratio-1)*.65))
       stats.shears++
       event('shear',{id:g.serial,level:joint.level,ratio:+ratio.toFixed(3)})
       fx.cue('crush',edge,.92)
     }
-    if(before===stats.shattered&&(!toe.length||!back.length))return
-    const parts=[...connected(toe),...connected(back)]
+    if(before===stats.shattered)return
+    const parts=separated&&separated.length!==1?separated:connected(g.cells)
     if(parts.length>1)stats.secondary++
     replaceBody(g,point,parts)
   }
@@ -453,7 +526,7 @@ export function makeDistrict(parent,physics,fx,impact){
         const struck=blastMembers(b.cells.filter(c=>!c.dynamic&&!c.vacant),point,radius,(p,amount,near)=>{
           hit(p,amount,near,affected.size<6)
           affected.add(p)
-        })
+        },power)
         if(struck){
           b.lastPoint=point.clone()
           b.blastLoad=true;b.cooldown=0
@@ -478,7 +551,7 @@ export function makeDistrict(parent,physics,fx,impact){
         const before=stats.shattered
         const struck=blastMembers(g.cells,local,radius,(p,amount,near)=>{
           hit(p,amount,near.applyMatrix4(g.transform),false);affected.add(p)
-        })
+        },power)
         if(struck){
           stats.rehits++
           event('rehit',{id:g.serial,struck,broken:stats.shattered-before})
@@ -488,7 +561,7 @@ export function makeDistrict(parent,physics,fx,impact){
           if(g.seam){physics.unpin(g);g.seam=null}
           physics.kick(g,blast,point)
           if(stats.shattered>before)replaceBody(g,point,connected(g.cells))
-          else g.sections=sections(g.cells)
+          else g.sections=sections(g.cells,g.sections)
         }
         continue
       }
@@ -622,14 +695,16 @@ export function makeDistrict(parent,physics,fx,impact){
     for(const g of clusters){
       g.preSpeed=g.velocity.length()+g.spin.length()*g.bounds.getSize(tempSize).length()*.5
     }
+    if(folds.size)checkFolds()
     const contacts=physics.step(dt)
+    const advanced=physics.advanced
     props?.update(contacts)
     landmark.update(dt,contacts)
     for(const g of clusters){
-      g.age+=dt
+      g.age+=g.sections?advanced:dt
       if(g.age<3||g.velocity.lengthSq()+g.spin.lengthSq()>.00001)sync(g)
     }
-    if(avenue&&dt>0)carryLoads(contacts,dt)
+    if(avenue&&advanced>0)carryLoads(contacts,advanced)
     let dust=0
     for(const {a,b,point,normal,impulse,closing} of contacts.sort((a,b)=>b.impulse-a.impulse)){
       for(const [g,other] of [[a,b],[b,a]]){
@@ -639,7 +714,7 @@ export function makeDistrict(parent,physics,fx,impact){
         }
         if(!clusters.has(g))continue
         if(g.sections){
-          streetImpact(g,other,point,normal,impulse,closing)
+          streetImpact(g,other,point,g===a?normal:normal.clone().negate(),impulse,closing)
           continue
         }
         if(g.age-g.lastImpact<.25||g.age<.065)continue
@@ -661,27 +736,36 @@ export function makeDistrict(parent,physics,fx,impact){
         fracture(g,point,force)
       }
     }
-    for(const g of [...clusters])if(g.sections&&g.age>0){
-      const failed=bend(g,dt)
-      g.previousY=g.velocity.y
+    if(advanced>0)for(const g of [...clusters])if(g.sections&&g.age>0){
+      const failed=bend(g,advanced)
+      g.previousVelocity.copy(g.velocity)
       if(g.seam){
-        const reason=torn(g,dt,soil)
+        const reason=torn(g,advanced,soil)
         if(reason){
           physics.unpin(g);g.seam=null
           event('unpin',{id:g.serial,reason})
         }
       }
       if(!failed)continue
-      const {joint,point,tilt,demand}=failed
-      sever(joint,point,Math.min(1,demand*.7))
-      const parts=connected(g.cells)
+      const {joint,point,tilt,demand,load}=failed
+      const seat=compressionSeat(joint,load)
+      sever(joint,Math.min(1,demand*.7),seat?.cell)
+      const parts=seat?[...connected(g.cells.filter(c=>c.k<joint.level)),
+        ...connected(g.cells.filter(c=>c.k>=joint.level))]:connected(g.cells)
       stats.flexures++;if(parts.length>1)stats.secondary++
       event('flexure',{id:g.serial,site:g.cells[0].b.parcel.lot.x,bays:g.cells.length,level:joint.level,
         children:parts.length,tilt:+tilt.toFixed(2),ratio:+demand.toFixed(3),height:+point.y.toFixed(2)})
       fx.dust(point,Math.min(5,joint.piers.length))
       fx.cue('crush',point,.92)
       replaceBody(g,point,parts)
+      if(seat&&bindFold(seat)){
+        seat.id=g.serial;seat.maximum=0
+        folds.add(seat)
+        seat.record=event('fold',{id:g.serial,level:joint.level,lower:seat.lower.serial,upper:seat.upper.serial,
+          pier:seat.cell.id,tilt:+tilt.toFixed(2),maxAngle:0})
+      }
     }
+    if(folds.size)checkFolds()
   }
   // Sweep the leg, chest and shoulder sections through a step. The skin
   // reaches beyond the load-bearing footprint, allowing glancing scrapes.

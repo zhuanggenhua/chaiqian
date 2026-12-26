@@ -256,7 +256,11 @@ export function shaftsFor(scene){
     }
     const before=y+reach+2*step>=-5.11?snapshot():null
     for(const [X,Y,Z,size] of shapes){
-      const rough=min(.83,size*.13)
+      // Large shots cross several bedding planes. Skew the excavation
+      // across world-space joints. Bound displacement for the brush
+      // and all its gradient probes.
+      const fault=size===r?min(2.65,max(0,(size-4)*.135)):0
+      const chip=min(.83,size*.13),rough=chip+fault
       // The edited road profile never rises above Y=0. An airborne
       // branch further than a full sample interval above it cannot
       // alter either the top mask or any underground gradient.
@@ -265,7 +269,13 @@ export function shaftsFor(scene){
       const reach2=(size+rough+step+.05)**2
       brush(X,Y,Z,size+rough,size+rough,(a,b,c,u,v,w)=>{
         const d2=a*a+b*b+c*c
-        return d2>reach2?-Infinity:size-sqrt(d2)+rough*grain(u,v,w)
+        if(d2>reach2)return -Infinity
+        let relief=chip*grain(u,v,w)
+        if(fault){
+          const joint=.58*sin(.249*u+.19*v+.141*w)+.42*cos(.122*u-.21*v-.303*w)
+          relief+=fault*joint*(1.5-.5*joint*joint)
+        }
+        return size-sqrt(d2)+relief
       })
     }
     const changed=surfaceChanged&&before

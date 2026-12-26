@@ -17,6 +17,7 @@ import { battleWear } from './battle-wear.js'
 import { makeImpact } from './impact.js'
 import { shaftsFor,shaftDepth } from './shafts.js'
 import { makeBore } from './bore.js'
+import { warmPaving } from './paving-cuts.js'
 import { makePhysics } from './debris-physics.js'
 import { makeSky } from './sky.js'
 import { makeDistrict } from './structure.js'
@@ -1200,13 +1201,20 @@ function updateShot(dt){
     if(projectile.position.distanceToSquared(s.point)>1e-8)projectile.lookAt(s.point)
   }
   fx.trail(prev,projectile.position,!ballistic,s.rail,s)
+  const impact=ballistic?s.end:s.point,radius=ballistic?28:22
   if(t>=1||s.contact){
     if(!ballistic)console.info('Direct contact',JSON.stringify({point:projectile.position.toArray(),ap:game.ap,missiles:game.ammo.rocket,contact:s.contact||'fuse'}))
     projectile.visible=false;shot=null
     if(s.barrier||s.hit?.barrier)gear.blockHit(ballistic?s.end:s.point,projectile.position.clone().sub(prev).normalize(),32)
-    else fireBlast(ballistic?s.end:s.point,ballistic?28:22,player,ballistic?1.52:.79,s.direct,
+    else fireBlast(impact,radius,player,ballistic?1.52:.79,s.direct,
       s.contact,avenue?projectile.position.clone().sub(prev):undefined)
     game.delay=.125
+  }else if(avenue&&!s.barrier&&!s.hit?.barrier){
+    if(s.warmPaving===undefined){
+      const h=impact.y-surfaceAt(impact.x,impact.z)
+      s.warmPaving=Math.abs(h)<radius?warmPaving(impact,Math.sqrt(radius*radius-h*h)):null
+    }
+    if(s.warmPaving&&!s.warmPaving())s.warmPaving=null
   }
 }
 function openHangar(){

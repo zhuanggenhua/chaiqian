@@ -34,7 +34,14 @@ function rockFaces(root,field) {
         rockUV.y+=.041*(sin(.39*cutPosition.x+.156*cutPosition.z)+.49*cos(.65*cutPosition.z-.17*cutPosition.x));
         vec3 stone=texture2D(stoneMap,rockUV.zy).rgb*wt.x+texture2D(stoneMap,rockUV.xz).rgb*wt.y
                   +texture2D(stoneMap,rockUV.xy).rgb*wt.z;
-        diffuseColor.rgb*=stone;`)
+        // Vary the broad soil/bedrock contact with exposed seams.
+        // Use the triplanar aggregate itself, including on vertical walls.
+        vec3 bed=texture2D(stoneMap,rockUV.xz*.29+rockUV.y*vec2(.24,-.31)).rgb;
+        float fracture=smoothstep(.405,.595,.61*bed.g+.39*stone.r);
+        float fines=smoothstep(.32,.63,cutN.y)*fracture;
+        vec3 grit=mix(vec3(.76,.81,.90),vec3(1.24,1.15,1.),fracture);
+        vec3 aggregate=clamp((stone-.5)*1.56+.52,.09,1.);
+        diffuseColor.rgb*=aggregate*grit*mix(.84,1.18,fines);`)
       .replace('#include <normal_fragment_maps>',`
         vec2 nx=texture2D(detailMap,rockUV.zy).rg*2.-1.;
         vec2 ny=texture2D(detailMap,rockUV.xz).rg*2.-1.;
@@ -44,7 +51,7 @@ function rockFaces(root,field) {
         normal=transformDirection(rockNormal,viewMatrix);`)
   }
   const meshes=new Map(),tint=new THREE.Color()
-  const asphalt=new THREE.Color(0x48454a),soil=new THREE.Color(0x9a7256),rock=new THREE.Color(0x726157)
+  const asphalt=new THREE.Color(0x39393b),soil=new THREE.Color(0x9b775b),rock=new THREE.Color(0x827a71)
   function cutGeometry(xyz,normals,paved,road){
       const g=new THREE.BufferGeometry()
       const colors=new Float32Array(xyz.length),n=xyz.length/3
@@ -68,12 +75,13 @@ function rockFaces(root,field) {
           index[j-next]=j
         }
         const vein=sin(.39*x+.156*z)+.49*cos(.65*z-.17*x)
+        const depth=surfaceAt(x,z)-y
         const band=sin(y*1.84+vein)
-        const bed=y+.57*vein
+        const bed=-depth+1.44*vein
         const luma=.89+.074*band+.1*THREE.MathUtils.smoothstep(band,.65,.98)
         tint.copy(rock).lerp(soil,THREE.MathUtils.smoothstep(bed,-6,-1))
-          .lerp(asphalt,THREE.MathUtils.smoothstep(y,-.88,-.12))
-          .multiplyScalar(luma*(1-.4*THREE.MathUtils.smoothstep(-y,2,16)))
+          .lerp(asphalt,THREE.MathUtils.smoothstep(-depth,-1.03,-.14))
+          .multiplyScalar(luma*(1-.24*THREE.MathUtils.smoothstep(depth,2,16)))
         tint.toArray(colors,i)
       }
       g.setAttribute('color',new THREE.BufferAttribute(colors,3))

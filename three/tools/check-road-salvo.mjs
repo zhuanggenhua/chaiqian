@@ -4,10 +4,13 @@ import {fileURLToPath} from 'node:url'
 import {build} from 'vite'
 const root=fileURLToPath(new URL('../',import.meta.url)).replaceAll('\\','/')
 const entry='road-batch-check'
-const script=`export {Scene,Vector3,Ray} from 'three'
+const script=`export {Scene,Vector3,Quaternion,Ray} from 'three'
+export {pavingBatch} from './src/paving-batch.js'
 export {makeGuangzhou} from './src/guangzhou.js'
 export {makeBore} from './src/bore.js'
 export {shaftsFor} from './src/shafts.js'
+export {warmPaving,fracturePaving} from './src/paving-cuts.js'
+export {fracturePaving as coldPaving} from './src/paving-cuts.js?cold'
 export {surfaceAt} from './src/plaza-limits.js'`
 const out=await build({root,configFile:false,logLevel:'error',
   plugins:[{name:entry,resolveId:id=>id.replaceAll('\\','/').endsWith(entry)?root+entry+'.js':null,
@@ -18,7 +21,7 @@ const surface=()=>({style:{},addEventListener(){},removeEventListener(){},getCon
 globalThis.document={createElement:surface,createElementNS:surface}
 globalThis.location={search:'?avenue=1'}
 const code=out[0].output.find(f=>f.type==='chunk').code
-const {Scene,Vector3:V,Ray,makeGuangzhou,makeBore,shaftsFor,surfaceAt}=
+const {Scene,Vector3:V,Quaternion,pavingBatch,Ray,makeGuangzhou,makeBore,shaftsFor,surfaceAt,warmPaving,fracturePaving,coldPaving}=
   await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'))
 const scene=new Scene()
 makeGuangzhou(scene)
@@ -44,6 +47,36 @@ function advance(seconds){
    frames.push(performance.now()-t)
  }
 }
+// A partial upload must be byte-identical to repacking every plate.
+function checkLandings(){
+  const group=new Scene(),parts=new Set()
+  const batch=pavingBatch(group,field,null,parts,'incremental',false)
+  const ref=pavingBatch(group,field,null,parts,'repacked',false)
+  const [actual,expected]=group.children
+  let appended=0
+  for(let i=0;i<17;i++){
+    const item={p:new V(i,0,.7*i),q:new Quaternion(),source:{x:i,z:7},thick:.21,
+      ring:[{x:-1,z:-1,nx:0,nz:-1},{x:1,z:-1,nx:1,nz:0},
+            {x:1,z:1,nx:0,nz:1},{x:-1,z:1,nx:-1,nz:0}]}
+    parts.add(item);batch.append(item)
+    if(i===11){parts.delete(parts.values().next().value);batch.changed()}
+    batch.update();ref.changed();ref.update()
+    const a=actual.geometry,b=expected.geometry
+    assert.deepEqual(a.groups,b.groups)
+    assert.deepEqual(a.index.array,b.index.array)
+    for(const [key,attr] of Object.entries(a.attributes)){
+      assert.deepEqual(attr.array,b.attributes[key].array)
+      if(key==='position'&&attr.updateRanges[0].start>0){
+        assert.equal(attr.updateRanges[0].start,24*3*(parts.size-1))
+        appended++
+      }
+      attr.clearUpdateRanges()
+    }
+    a.index.clearUpdateRanges()
+  }
+  assert(appended>=8)
+}
+checkLandings()
 function checkBatches(){
   let drawn=0
   for(const name of ['飞散路面','路面残骸']){
@@ -122,3 +155,31 @@ shot(at)
 assert.equal(bore.roadReport().cuts.length,1,'repeating a cut generated old material twice')
 assert(bore.roadReport().airHits>0,'a second blast in the same frame missed live plates')
 checkBatches()
+
+function checkWarmJoints(){
+  // Independent module caches. Compare the full emission order and vertices:
+  // the debris impulse and material sampling depend on both.
+  assert.notEqual(fracturePaving,coldPaving)
+  const soil=shaftsFor(new Scene())
+  const target=new V(-24.76,11.875,298.11)
+  const advance=warmPaving(target,Math.sqrt(22**2-target.y**2))
+  assert(advance(),'a single frame warmed the entire blast')
+  let frames=1
+  while(advance())assert(++frames<2048,'joint warming did not finish')
+  assert.equal(soil.chunks.size,0)
+  function compare(at,radius){
+    const edit=soil.strike(at,radius)
+    const collect=fracture=>{
+      const rings=[]
+      const area=fracture(edit,ring=>rings.push(ring))
+      assert(area>0&&rings.length)
+      return {area,rings}
+    }
+    assert.deepEqual(collect(fracturePaving),collect(coldPaving))
+  }
+  compare(target,22)
+  // A short flight ends away from the forecast, overlapping the first hole.
+  assert(warmPaving(new V(12,0,292),28)())
+  compare(new V(-4,0,294),28)
+}
+checkWarmJoints()

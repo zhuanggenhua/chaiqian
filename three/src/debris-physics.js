@@ -131,7 +131,7 @@ export async function makePhysics(scene) {
     v.setValue(bend,bend,bend);joint.setAngularUpperLimit(v)
   }
   let id = 0;
-  let elapsed = 0;
+  let elapsed = 0, advanced = 0;
 
   function add({ terrain=null, articulated=false, pos, rot = new Quaternion(), boxes=[], mass, velocity = new Vector3(), spin = new Vector3(), tower=null, facade=false }) {
     if ((!boxes.length && !terrain?.length && !tower?.hull.length) || !Number.isFinite(mass) || mass < 0) throw new RangeError('刚体需要碰撞体及非负质量');
@@ -370,7 +370,40 @@ export async function makePhysics(scene) {
     }
   })
 
-  function remove(handle) {
+  // A lost window frame or a change in bearing load need not change
+  // any collision box. Compare world-space boxes, independent of the
+  // order of surviving members. Preserve duplicate boxes as a multiset.
+  function compareBox(a,b){
+    return a.x-b.x||a.z-b.z||a.y-b.y||a.w-b.w||a.d-b.d||a.h-b.h
+  }
+  function markBox({x,y,z,w,h,d}){
+    region(x-w*.5,y-h*.5,z-d*.5,x+w*.5,y+h*.5,z+d*.5)
+  }
+  function replaceFixed(old,pos,boxes,building){
+    const before=records.get(old)?.fixed
+    const after=boxes.map(({size:s,offset:o})=>({
+      x:pos.x+o.x,y:pos.y+o.y,z:pos.z+o.z,w:s.x,h:s.y,d:s.z
+    })).sort(compareBox)
+    if(before){
+      let changed=false,i=0,j=0
+      while(i<before.length||j<after.length){
+        const order=i===before.length?1:j===after.length?-1:compareBox(before[i],after[j])
+        if(!order){i++;j++;continue}
+        markBox(order<0?before[i++]:after[j++])
+        changed=true
+      }
+      if(!changed)return old
+      retire(old,true)
+    }else if(old)remove(old)
+    if(!boxes.length)return null
+    const next=add({pos,boxes,mass:0})
+    next.building=building
+    records.get(next).fixed=after
+    return next
+  }
+
+  function remove(handle){retire(handle,false)}
+  function retire(handle,changesMarked) {
     const record = records.get(handle);
     if (!record || handle === ground || handle === outerFoundation) return;
     unpin(handle)
@@ -378,7 +411,7 @@ export async function makePhysics(scene) {
     // Ground bodies often contain the entire district: their changed
     // columns, registered above, are the only affected area. For other
     // removals include the full compound/hull at its actual physics pose.
-    if(!resetting&&!handle.ground&&!handle.articulated){
+    if(!resetting&&!changesMarked&&!handle.ground&&!handle.articulated){
       body.getAabb(aabbMin,aabbMax)
       region(aabbMin.x(),aabbMin.y(),aabbMin.z(),aabbMax.x(),aabbMax.y(),aabbMax.z())
     }
@@ -399,74 +432,81 @@ export async function makePhysics(scene) {
       for (const handle of records.keys()) remove(handle)
       shafts?.clear()
     }finally{
-      resetting=false;regions.length=0;seeds.clear();elapsed=0
+      resetting=false;regions.length=0;seeds.clear();elapsed=advanced=0
     }
   }
 
   const impactVelocity=new Vector3(),arm=new Vector3(),otherVelocity=new Vector3()
   function contacts(events) {
-    for (let i = 0; i < dispatcher.getNumManifolds(); i++) {
+    for (let i = 0, count=dispatcher.getNumManifolds(); i < count; i++) {
       const manifold = dispatcher.getManifoldByIndexInternal(i);
+      const points=manifold.getNumContacts()
+      if(!points)continue
       const bodyA = manifold.getBody0(), bodyB = manifold.getBody1();
       if (!bodyA.isActive() && !bodyB.isActive()) continue;
       const ia = bodyA.getUserIndex(), ib = bodyB.getUserIndex();
       // Several box pairs can strike at once. Sum their contact impulses at
       // the impulse-weighted centroid, retaining a single event per body pair.
-      const key = Math.min(ia, ib) + '/' + Math.max(ia, ib);
-      for (let j = 0; j < manifold.getNumContacts(); j++) {
+      let hit,first
+      for (let j = 0; j < points; j++) {
         const contact = manifold.getContactPoint(j);
         const impulse = contact.getAppliedImpulse();
         if (impulse <= 0 || contact.getDistance() > .01) continue;
-        let hit = events.get(key);
         if (!hit) {
-          hit = { a: handles.get(ia), b: handles.get(ib), point: new Vector3(), normal: new Vector3(), impulse: 0, closing:0 };
-          events.set(key, hit);
+          first=handles.get(ia)
+          const key = Math.min(ia, ib) + '/' + Math.max(ia, ib)
+          hit=events.get(key)
+          if(!hit){
+            hit = { a:first, b:handles.get(ib), point:new Vector3(), normal:new Vector3(), impulse:0, closing:0 }
+            events.set(key, hit)
+          }
         }
         const tower=hit.a?.storey!==undefined||hit.b?.storey!==undefined
         const street=hit.a?.sections||hit.b?.sections
-        const first=handles.get(ia)
         const p=tower&&(first?.ground||first?.supportBuilding)?contact.getPositionWorldOnA():contact.getPositionWorldOnB()
+        const px=p.x(),py=p.y(),pz=p.z()
         // Bullet's normal points from B to A. Some compound manifolds swap
         // the pair order, so orient every contribution towards the same body.
         if (hit.a?.articulated || hit.b?.articulated || tower || street) {
           const n = contact.get_m_normalWorldOnB();
+          const nx=n.x(),ny=n.y(),nz=n.z()
           if(tower){
             const falling=hit.a?.storey!==undefined?hit.a:hit.b
             const other=falling===hit.a?hit.b:hit.a
             const initial=falling.incoming
-            readVector(arm,p)
+            arm.set(px,py,pz)
             arm.sub(initial.pos)
             impactVelocity.crossVectors(initial.spin,arm).add(initial.velocity).sub(other.velocity)
-            const speed=impactVelocity.x*n.x()+impactVelocity.y*n.y()+impactVelocity.z*n.z()
+            const speed=impactVelocity.x*nx+impactVelocity.y*ny+impactVelocity.z*nz
             hit.closing=Math.max(hit.closing,first===falling?-speed:speed)
           }
           if(street){
             // Compare the *two* material points at the contact, including
             // rotation. Rigid neighbours travelling together do not crush.
             const a=hit.a.incoming??hit.a,b=hit.b.incoming??hit.b
-            readVector(arm,p)
+            arm.set(px,py,pz)
             impactVelocity.crossVectors(a.spin,arm.sub(a.pos)).add(a.velocity)
-            readVector(arm,p)
+            arm.set(px,py,pz)
             otherVelocity.crossVectors(b.spin,arm.sub(b.pos)).add(b.velocity)
             impactVelocity.sub(otherVelocity)
-            const speed=impactVelocity.x*n.x()+impactVelocity.y*n.y()+impactVelocity.z*n.z()
+            const speed=impactVelocity.x*nx+impactVelocity.y*ny+impactVelocity.z*nz
             const closing=Math.max(0,first===hit.a?-speed:speed)
             hit.closing=Math.max(hit.closing,closing)
             if(hit.a.building?.parcel||hit.b.building?.parcel){
               // The impulse centroid may lie in the hole between two
               // columns. Preserve each actual seat for bearing failure.
               const seats=hit.seats??=[]
-              seats.push({point:new Vector3(p.x(),p.y(),p.z()),impulse,closing})
+              seats.push({point:new Vector3(px,py,pz),impulse,closing})
             }
           }
-          const weight = hit.a === handles.get(ia) ? impulse : -impulse;
-          hit.normal.x += n.x() * weight;
-          hit.normal.y += n.y() * weight;
-          hit.normal.z += n.z() * weight;
+          const weight = hit.a === first ? impulse : -impulse;
+          hit.normal.x += nx * weight;
+          hit.normal.y += ny * weight;
+          hit.normal.z += nz * weight;
         }
-        hit.point.x += p.x() * impulse;
-        hit.point.y += p.y() * impulse;
-        hit.point.z += p.z() * impulse;
+        hit.point.x += px * impulse;
+        hit.point.y += py * impulse;
+        hit.point.z += pz * impulse;
         hit.impulse += impulse;
       }
     }
@@ -522,6 +562,7 @@ export async function makePhysics(scene) {
 
   const attitude=new Quaternion(),angular=new Vector3()
   function step(dt) {
+    advanced=0
     elapsed += Math.max(0, Math.min(dt, .2));
     const events = new Map();
     const stepped = elapsed + 1e-10 >= tick;
@@ -553,6 +594,7 @@ export async function makePhysics(scene) {
       contacts(events);
       for(const record of records.values())if(record.sweep)sweepRoad(record)
       elapsed -= tick;
+      advanced += tick;
     }
     for (const [handle, record] of records) {
       if (!record.mass) continue;
@@ -597,5 +639,5 @@ export async function makePhysics(scene) {
     record.body.setAngularVelocity(v)
   }
 
-  return { add, remove, link, unlink, flex, pin, unpin, step, reset, kick, get jointCount(){return joints.size} };
+  return { add, remove, replaceFixed, get advanced(){return advanced}, link, unlink, flex, pin, unpin, step, reset, kick, get jointCount(){return joints.size} };
 }

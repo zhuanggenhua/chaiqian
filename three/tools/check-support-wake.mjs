@@ -53,6 +53,31 @@ function still(item,at){
   assert(item.pos.distanceTo(at)<1e-5,'unrelated body moved')
 }
 
+// Removing one wing from a compound cannot wake a load at the other
+// end of the same building. A visual-only edit preserves the rigid body.
+{
+  const building={parcel:true},pos=new V(0,0,16)
+  const towers=[-12,12].map(x=>({offset:new V(x,2,0),size:new V(4,4,4)}))
+  let fixed=physics.replaceFixed(null,pos,towers,building)
+  const a=box(-12,4.51,16),b=box(12,4.51,16)
+  sleep(a,b)
+  const keep=b.pos.clone()
+  assert.equal(physics.replaceFixed(fixed,pos,[...towers].reverse(),building),fixed)
+  physics.step(1/270)
+  assert.equal(physics.advanced,0)
+  fixed=physics.replaceFixed(fixed,pos,towers.slice(1),building)
+  physics.step(5/270)
+  assert.equal(physics.advanced,2/90)
+  awake(a);still(b,keep)
+  advance(70)
+  assert(a.pos.y<3)
+  still(b,keep)
+  assert.equal(physics.replaceFixed(fixed,pos,[],building),null)
+  advance(1);awake(b)
+  console.log('PASS fixed compound unchanged, partial and final support loss, physics clock')
+}
+physics.reset()
+
 // A stack is one contact island, not the whole street it stands on.
 {
   const stack=[box(0,.53,0),box(0,1.55,0),box(0,2.57,0)]

@@ -94,14 +94,14 @@ function frameImpact(camera,anchor,look,player,rival,dt,sign,district){
         if(box.containsPoint(ray.origin))return 100000
         const span=local?2:1
         for(let i=-span;i<=span;i++)for(let j=-1;j<=span;j++){
-          end.copy(look).addScaledVector(right,i*(local&&tall?halfH*camera.aspect*.36:8.2))
-          if(local&&tall)end.addScaledVector(up,j*halfH*.39)
+          end.copy(look).addScaledVector(right,i*(local&&!road?halfH*camera.aspect*.38:8.2))
+          if(local&&!road)end.addScaledVector(up,j*halfH*.405)
           else end.y+=j*7.5
           if(local)end.applyMatrix4(local)
           ray.direction.subVectors(end,ray.origin).normalize()
           if(!ray.intersectBox(box,hit)||hit.distanceToSquared(ray.origin)>end.distanceToSquared(ray.origin))continue
           // Protect the expanding plume above the contact as the arm swings.
-          cost+=!i&&!j?1000:local?(j>0&&Math.abs(i)<=1?120:6):!i||!j?16:3
+          cost+=!i&&!j?1000:local?(j>=0&&(!road||Math.abs(i)<=1)?120:6):!i||!j?16:3
           if(cost>=limit)return cost
         }
       }

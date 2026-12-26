@@ -53,7 +53,7 @@ async function main(){
         return {utc:(performance.timeOrigin+performance.now())/1000,t:d.elapsed,p:d.player.root.position.toArray(),
           eye:d.camera.position.toArray(),fov:d.camera.fov,ap:d.game?.ap,obs:d.game?.observer,
           action:d.shot?.kind,missiles:d.game?.ammo?.rocket,calls:d.renderer.info.render.calls,
-          stats:d.district.stats,road:d.bore.roadReport(),props:d.district.props?.stats,
+          stats:d.district.stats,road:d.bore.roadReport(),props:d.district.props?.stats,dust:d.fx.dustEvents,
           floor:d.shafts.floorAt(-15.3,260.8),programs:d.renderer.info.programs.length}
       })
       events.push({name,...q});console.log(name,q.t,q.ap,q.fov,q.obs)
@@ -157,8 +157,17 @@ async function main(){
     const {ticks,starts}=finish
     const perf={}
     function windowStats(from,to){
-      const ms=ticks.slice(1).flatMap(([t],i)=>t>=from&&t<to?[(t-ticks[i][0])*1000]:[]).sort((a,b)=>a-b)
+      const ms=ticks.slice(1).flatMap(([t],i)=>t>=from&&t<to?[(t-ticks[i][0])*1000]:[])
+      // Consecutive full frames spanning at least half a second.
+      let low=Infinity,total=0,first=0
+      for(let i=0;i<ms.length;i++){
+        total+=ms[i]
+        while(total-ms[first]>=500)total-=ms[first++]
+        if(total>=500)low=Math.min(low,1000*(i-first+1)/total)
+      }
+      ms.sort((a,b)=>a-b)
       return {frames:ms.length,fps:+(ms.length*1000/ms.reduce((a,b)=>a+b,0)).toFixed(1),
+        over50:ms.filter(t=>t>50).length,low500_fps:Number.isFinite(low)?+low.toFixed(1):null,
         p95_ms:+ms[Math.ceil(.95*ms.length)-1].toFixed(2),peak_ms:+ms.at(-1).toFixed(2)}
     }
     const finishTime=ticks.at(-1)[0]

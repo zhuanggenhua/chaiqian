@@ -2,7 +2,7 @@ import { makeAudio } from './audio.js'
 import * as THREE from 'three';
 import {shaftsFor} from './shafts.js'
 import {avenue} from './avenue-light.js'
-import {avenueBurst,flame,soot,soil,cement} from './avenue-impact.js'
+import {avenueBurst,landingDust,flame,soot,soil,cement,skirt,crest} from './avenue-impact.js'
 
 const rand = (a, b) => a + (b - a) * Math.random();
 const tau = Math.PI * 2;
@@ -67,18 +67,28 @@ function batch(scene, capacity, attributes, material, order) {
   };
 }
 
-function plumeMaterial(copyDepth) {
+function plumeMaterial(copyDepth,scene) {
+  const daylight=avenue&&scene.getObjectByName('Daylight')
+  const key=daylight?.children?.find(light=>light.isDirectionalLight&&light.castShadow)
   const material=new THREE.ShaderMaterial({
     transparent: true, depthWrite: false,
     defines:avenue?{SOUTH_STREET:1}:{},
-    uniforms: {noiseMap:{value:turbulence()},opaqueDepth:{value:null},clip:{value:new THREE.Vector2()}},
+    uniforms: {noiseMap:{value:turbulence()},opaqueDepth:{value:null},clip:{value:new THREE.Vector2()},
+      ...(avenue?{sunMatrix:{value:new THREE.Matrix4()},daylightDepth:{value:null},
+        lightDir:{value:new THREE.Vector3(0,1,0)},shadowOn:{value:0}}:{})},
     vertexShader: `
       attribute vec3 center;
       attribute vec4 shape; // width, height, angle, turbulence offset
       attribute vec4 state; // opacity, heat, ash albedo, relative age
       #ifdef SOUTH_STREET
+        #include <packing>
         attribute vec4 drift; // projected axis and source material
         varying float plumeClass;
+        varying vec3 daylightSample;
+        uniform mat4 sunMatrix;
+        uniform sampler2D daylightDepth;
+        uniform vec3 lightDir;
+        uniform float shadowOn;
       #endif
       varying vec2 uv0;
       varying vec2 local;
@@ -88,20 +98,53 @@ function plumeMaterial(copyDepth) {
       void main(){
         vec4 view = viewMatrix * vec4(center, 1.);
         vec2 xy = position.xy * shape.xy;
+        float c = cos(shape.z), s = sin(shape.z);
+        softness=clamp(shape.x*.16,.38,3.2);
         #ifdef SOUTH_STREET
           plumeClass=drift.w;
-          vec3 axis=mat3(viewMatrix)*drift.xyz;
-          vec2 tangent=axis.xy*(-view.z)+view.xy*axis.z;
-          if(dot(tangent,tangent)>.0001){
-            vec2 up=normalize(tangent);
-            xy=vec2(up.y,-up.x)*xy.x+up*xy.y;
+          vec3 source=mat3(viewMatrix)*lightDir;
+          vec2 incident=source.xy;
+          vec3 offset;
+          if(plumeClass>4.5&&plumeClass<5.5){
+            // Ground spray is a shallow ramp in the actual contact plane.
+            // Its footprint foreshortens as the observer drops to the curb.
+            vec3 travel=drift.xyz;
+            vec3 edge=normalize(cross(travel,vec3(0.,1.,0.)));
+            if(dot(cross(edge,travel),cameraPosition-center)<0.)edge=-edge;
+            offset=edge*xy.x+travel*xy.y+vec3(0.,shape.x*(.06+.09*position.y),0.);
+            view.xyz+=mat3(viewMatrix)*offset;
+            incident=vec2(dot(edge,lightDir),dot(travel,lightDir));
+            softness=.29;
+          }else{
+            vec3 axis=mat3(viewMatrix)*drift.xyz;
+            vec2 tangent=axis.xy*(-view.z)+view.xy*axis.z;
+            if(dot(tangent,tangent)>.0001){
+              vec2 up=normalize(tangent);
+              mat2 orient=mat2(up.y,-up.x,up.x,up.y);
+              xy=orient*xy;
+              incident=incident*orient;
+            }
+            view.xy+=xy;
+            offset=vec3(xy,0.)*mat3(viewMatrix);
           }
+          // Sample the existing packed directional shadow at the corners.
+          // No extra pass or shadow texture fetch per transparent fragment.
+          float visible=shadowOn<0.?0.:1.;
+          if(shadowOn>0.&&plumeClass>1.5){
+            vec4 tc=sunMatrix*vec4(center+offset,1.);
+            vec3 coord=tc.xyz/tc.w;
+            if(all(greaterThanEqual(coord,vec3(0.)))&&all(lessThanEqual(coord,vec3(1.)))){
+              float z=unpackRGBAToDepth(textureLod(daylightDepth,coord.xy,0.));
+              visible=smoothstep(-.0012,.0004,z-coord.z);
+            }
+          }
+          daylightSample=vec3(mat2(c,-s,s,c)*incident,visible);
+          altitude=center.y+offset.y;
+        #else
+          view.xy += xy;
+          altitude = center.y + dot(xy, viewMatrix[1].xy);
         #endif
-        view.xy += xy;
-        altitude = center.y + dot(xy, viewMatrix[1].xy);
-        softness=clamp(shape.x*.16,.38,3.2);
         local = position.xy * 2.;
-        float c = cos(shape.z), s = sin(shape.z);
         uv0 = mat2(c, -s, s, c) * local * .42 + vec2(shape.w, shape.w * 7.);
         smoke = state;
         smoke.x *= smoothstep(.8, 5., -view.z);
@@ -119,16 +162,30 @@ function plumeMaterial(copyDepth) {
       varying float softness;
       #ifdef SOUTH_STREET
         varying float plumeClass;
+        varying vec3 daylightSample;
       #endif
       void main(){
         float r2 = dot(local,local);
+        #ifdef SOUTH_STREET
+          if(plumeClass>4.5)r2=dot(local*local,local*local);
+        #endif
         if (r2 >= 1.) discard;
         vec2 flow = texture2D(noiseMap, uv0 * .7 + vec2(.12, -.18) * smoke.w).gb - .5;
         vec2 p = uv0 + flow * (.14 + .12 * smoke.w);
+        #ifdef SOUTH_STREET
+          if(plumeClass>4.5)p+=vec2(flow.y*.18,-.31*smoke.w);
+        #endif
         vec4 n = texture2D(noiseMap, p);
         float n2 = texture2D(noiseMap, p * 2.23 - smoke.w * .13).r;
         float fbm = .78 * n.r + .22 * n2;
         float density = (1. - r2) * .82 + (fbm - .54) * 1.83;
+        #ifdef SOUTH_STREET
+          if(plumeClass>4.5){
+            // Rough wave front, denser on the road than at the rising crest.
+            float face=plumeClass<5.5?.11*local.y:-.20*local.y;
+            density+=face+(n.g-.5)*.41+(n.b-.5)*.22+.08;
+          }
+        #endif
         float opacity = smoothstep(.03, .68, density) * (1. - smoothstep(.48,1.,r2)) * smoke.x;
         float depth=texelFetch(opaqueDepth,ivec2(gl_FragCoord.xy),0).r;
         float surface=clip.x*clip.y/(clip.y-depth*(clip.y-clip.x));
@@ -137,7 +194,11 @@ function plumeMaterial(copyDepth) {
           opacity *= smoothstep(-.01, .52, altitude);
         #endif
         if (opacity < .003) discard;
+        #ifdef SOUTH_STREET
+        float sun=texture2D(noiseMap,p+daylightSample.xy*.059).r;
+        #else
         float sun = texture2D(noiseMap, p + vec2(.028,.046)).r;
+        #endif
         float shade = clamp(.54 + .3 * local.y + .12 * local.x + 1.7 * (n.r-sun)
                             + .32 * (n2-.5) + .25 * (n.a-.5), .1, 1.);
         vec3 ash = vec3(1., .932, .85) * smoke.z * (.27 + 1.2 * shade) + vec3(.012,.017,.024);
@@ -146,7 +207,10 @@ function plumeMaterial(copyDepth) {
         // An optically thin mineral cloud is lit by sky and sun. Only
         // burning gas emits light. Reuse the turbulence and lighting taps.
         vec3 tint=plumeClass>3.5?vec3(1.,.932,.832):plumeClass>2.5?vec3(1.,.622,.342):vec3(.982,.952,.918);
-        ash=tint*smoke.z*mix(vec3(.32,.38,.47),vec3(1.51,1.43,1.31),shade);
+        float direct=daylightSample.z;
+        float roll=plumeClass>4.5&&plumeClass<5.5?.69:1.;
+        if(plumeClass>5.5&&plumeClass<6.5)opacity*=1.-.32*smoothstep(-.36,.81,local.y);
+        ash=tint*smoke.z*roll*(vec3(.29,.34,.427)+shade*mix(vec3(.26,.28,.31),vec3(1.25,1.16,1.03),direct));
         bool hot=plumeClass>.5&&plumeClass<1.5;
         if(hot){
           float burn=smoothstep(.13,.94,h-.25*r2);
@@ -173,6 +237,15 @@ function plumeMaterial(copyDepth) {
     `,
   });
   material.onBeforeRender=(_renderer,_scene,camera)=>{
+    if(key){
+      const u=material.uniforms
+      const active=daylight.visible&&key.visible
+      const packed=_renderer.shadowMap.enabled&&key.shadow.map&&_renderer.shadowMap.type!==THREE.VSMShadowMap
+      u.shadowOn.value=!active?-1:packed?1:0
+      u.daylightDepth.value=key.shadow.map?.texture??null
+      u.sunMatrix.value=key.shadow.matrix
+      u.lightDir.value.subVectors(key.position,key.target.position).normalize()
+    }
     material.uniforms.opaqueDepth.value=copyDepth()
     material.uniforms.clip.value.set(camera.near,camera.far)
   }
@@ -249,7 +322,7 @@ export function makeImpact(scene, camera,copyDepth) {
   const shafts=shaftsFor(scene)
   const burning=[]
   const smokeCap = 448, lineCap = 640, chipCap = 768;
-  const smoke = batch(scene, smokeCap, { center: 3, shape: 4, state: 4, ...(avenue?{drift:4}:{}) }, plumeMaterial(copyDepth), 5);
+  const smoke = batch(scene, smokeCap, { center: 3, shape: 4, state: 4, ...(avenue?{drift:4}:{}) }, plumeMaterial(copyDepth,scene), 5);
   const lights = batch(scene, lineCap, { tail: 3, head: 3, tint: 4, width: 1 }, lightMaterial(), 6);
   const rubble = [chipsMesh(scene, chipCap, false), chipsMesh(scene, chipCap, true)];
   const flash = new THREE.PointLight(0xffa451, 0);
@@ -260,6 +333,8 @@ export function makeImpact(scene, camera,copyDepth) {
   let flashLife = 0, power = 0, dustBudget = 32, chipBudget = 150;
   let pendingFlash = 0;
   let contactBudget=7
+  const landings=avenue?landingDust(puff):null
+  const recycled=[]
 
   function flashAt(p, rgb, strength, reach) {
     // When metal breaks on impact both events share a frame. Light the
@@ -275,6 +350,7 @@ export function makeImpact(scene, camera,copyDepth) {
   }
 
   function puff(p, v, size, life, ash, opacity, heat = 0, stretch = 1, wait = 0, kind=0, axis=null) {
+    let c=recycled.pop()
     if (clouds.length === smokeCap) {
       // Retain fresh explosions over older, mostly transparent dust.
       let oldest = 0;
@@ -282,10 +358,17 @@ export function makeImpact(scene, camera,copyDepth) {
         if (Math.max(0, clouds[i].age) / clouds[i].life >
             Math.max(0, clouds[oldest].age) / clouds[oldest].life) oldest = i;
       }
-      clouds.splice(oldest,1);
+      c=clouds[oldest]
+      clouds[oldest]=clouds[clouds.length-1]
+      clouds.pop()
     }
-    clouds.push({ p: p.clone(), base:Math.min(.12,p.y), v, size, life, ash, opacity, heat, stretch,kind,axis,
-      age: -wait, depth: -Infinity, seed: Math.random(), spin: rand(-.56,.56) });
+    if(!c)c={p:new THREE.Vector3()}
+    c.p.copy(p)
+    c.v=v;c.size=size;c.life=life;c.ash=ash;c.opacity=opacity;c.heat=heat;c.stretch=stretch
+    c.kind=kind;c.axis=axis;c.age=-wait;c.depth=-Infinity;c.base=kind===skirt?p.y:Math.min(.12,p.y)
+    c.nextGrade=0
+    c.seed=Math.random();c.spin=rand(-.56,.56)
+    clouds.push(c)
   }
 
   function chips(p, count, glass = false) {
@@ -474,8 +557,8 @@ export function makeImpact(scene, camera,copyDepth) {
         // A paving sector already has its own impulse and launch site.
         // Keep one narrow jet in its wake and let the rest hug the lip.
         const earth=p.y<.75
-        puff(center,v,r*(i?rand(1.06,1.92):.67),rand(1.26,2.21),earth?.23:.33,
-          i?.26:.48,0,i?.43:2.26,rand(0,.092),earth?soil:cement,i?null:v.clone())
+        puff(center,v,r*(i?rand(1.52,2.62):.87),rand(1.42,2.71),earth?.33:.39,
+          i?.49:.71,0,i?.62:2.62,rand(0,.092),earth?soil:cement,i?null:v.clone())
       }else puff(center,v,r*rand(1.3,2.5),rand(1.5,2.9),rand(.32,.51),.48,0,i?.59:1.15,rand(0,.08))
     }
     if(level===1||level%3===0)steelSpray(p,side,6,22)
@@ -610,9 +693,39 @@ export function makeImpact(scene, camera,copyDepth) {
     for (let i = clouds.length - 1; i >= 0; i--) {
       const c = clouds[i];
       c.age += dt;
-      if (c.age >= c.life) { clouds.splice(i,1); continue; }
+      if (c.age >= c.life) {
+        clouds[i]=clouds[clouds.length-1]
+        clouds.pop()
+        recycled.push(c)
+        continue
+      }
       if (c.age < 0) continue;
       const delta = Math.min(c.age,dt);
+      if(c.kind===skirt||c.kind===crest){
+        // A low-pressure front rolls out first. The return flow climbs
+        // behind it after the horizontal impulse has largely dissipated.
+        const rising=c.kind===crest
+        const damping=rising?1.94:1.52
+        const attenuation=Math.exp(-damping*delta)
+        c.p.addScaledVector(c.v,(1-attenuation)/damping)
+        c.v.multiplyScalar(attenuation)
+        if(rising){
+          const lift=THREE.MathUtils.smoothstep(c.age,.16,.74)
+          c.p.y+=delta*(.21+lift*c.size*.21)
+          c.p.x+=delta*lift*.89
+        }else{
+          // Follow a broken curb or crater lip instead of extrapolating
+          // one inclined contact normal across the entire street.
+          if(c.age>=c.nextGrade){
+            c.nextGrade=c.age+.105+c.seed*.04
+            const grade=shafts.floorAt(c.p.x,c.p.z,c.p.y+1.55)
+            if(Number.isFinite(grade))c.base=grade+.15
+          }
+          c.p.y+=clamp(c.base-c.p.y,-delta*8,delta*8)
+        }
+        c.depth=c.p.dot(direction)
+        continue
+      }
       const drag = Math.exp(-delta*2.75);
       c.p.addScaledVector(c.v,(1-drag)/2.75);
       c.v.multiplyScalar(drag);
@@ -626,10 +739,13 @@ export function makeImpact(scene, camera,copyDepth) {
     for (const c of clouds) {
       if (c.age < 0) continue;
       const t = c.age / c.life;
+      const rolling=c.kind===skirt,rising=c.kind===crest
       const size = c.size * (.19 + .57 * (1-Math.exp(-c.age*8)) + .8*t);
-      const fade = (1 - THREE.MathUtils.smoothstep(t, .16, 1)) * Math.min(1,c.age*22);
+      const fade = (1 - THREE.MathUtils.smoothstep(t, rolling?.29:.16, 1)) * Math.min(1,c.age*(rising?5.4:22));
+      const rise=rising?THREE.MathUtils.smoothstep(c.age,.17,1.22):0
+      const depth=rising?.62+.66*rise:1
       center.setXYZ(i, c.p.x,c.p.y,c.p.z);
-      shape.setXYZW(i, size,size*c.stretch,c.spin*c.age+c.seed*tau,c.seed);
+      shape.setXYZW(i, size,size*c.stretch*depth,c.spin*c.age+c.seed*tau,c.seed);
       if(avenue){
         const axis=c.axis
         drift.setXYZW(i,axis?.x??0,axis?.y??0,axis?.z??0,c.kind)
@@ -718,6 +834,7 @@ export function makeImpact(scene, camera,copyDepth) {
   }
 
   function update(dt) {
+    landings?.step(dt)
     contactBudget=Math.min(7,contactBudget+dt*17)
     dustBudget = Math.min(32,dustBudget+dt*42);
     chipBudget = Math.min(150,chipBudget+dt*210);
@@ -728,6 +845,8 @@ export function makeImpact(scene, camera,copyDepth) {
   }
 
   function reset() {
+    landings?.reset()
+    recycled.push(...clouds)
     burning.length = clouds.length = streaks.length = fragments.length = 0;
     flashLife = pendingFlash = 0;
     dustBudget = 32;
@@ -737,5 +856,5 @@ export function makeImpact(scene, camera,copyDepth) {
     update(0);
   }
 
-  return { kinetic,audio,update, reset, blast, cutting, armorHit, vent, dust, towerDust, floorDust, chips, beam, lance, ignite, trail, launch, cue: audio.play, unlock: audio.unlock, mute: audio.mute };
+  return { contactDust:landings?.hit,dustEvents:landings?.counts,kinetic,audio,update, reset, blast, cutting, armorHit, vent, dust, towerDust, floorDust, chips, beam, lance, ignite, trail, launch, cue: audio.play, unlock: audio.unlock, mute: audio.mute };
 }
