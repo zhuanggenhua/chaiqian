@@ -1354,6 +1354,7 @@ func _opening_sample(label: String) -> void:
 		" cap_members=",tw.stream_members," bridge_rows=",tw.rods.bridge_rows if tw.rods else 0,
 		" bridge_verified=",tw.rods.bridge_verified if tw.rods else 0,
 		" swept_bearings=",tw.pile.swept_bearings,
+		" landings=",tw.landing_strokes," crush_feet=",tw.crushed_posts," stroke_work=",tw.compression_work," unseated=",tw.unseated_pairs,
 		" shock_bearings=",tw.pile.shock_bearings," pressure_pairs=",tw.pile.conditioned_contacts,
 		" native_bed=",tw.pile.native_bed_stats(),
 		" native_floor=",tw.native_ground_contacts,
@@ -1363,8 +1364,12 @@ func _opening_sample(label: String) -> void:
 		" visible_m3=",snappedf(visible,.1)," waiting_m3=",snappedf(queued,.1)," bulk=",tw.pile.structural.size()," wait=",tw.pile._requests.size()," tail=",tw.pile._drift.size())
 
 var _route_name := ""
+var _watch_panels := false
+var _replay_hold_at := -1
+var _replay_hold_for := 0.
 var _band_tick := -1
 var _band_prev := Vector3.ZERO
+var _band_centres := PackedVector3Array()
 var _chord_prev := Vector3.ZERO
 var _moving_until := -1
 var _stem_lost := {}
@@ -1375,15 +1380,8 @@ const _RouteBody := preload("res://office/contact_body.gd")
 # Record all three rigid body identities and the two intervening posts.
 # A broken post terminates its series. Reassignment after an island split
 # starts a new interval for reversal analysis, never a new target member.
-func _sample_stems(tw: FilmTower,tick: int) -> void:
+func _sample_stems(tw: FilmTower,tick: int,decks: Dictionary) -> void:
 	if _stem_lost.size()==_STEM_ROOTS.size(): return
-	var decks := {}
-	if tw.releases:
-		for g in tw.clusters:
-			if g==tw.fixed: continue
-			for d in g.physical():
-				if not is_instance_valid(d.body): continue
-				for u in d.units: decks[u] = d.body
 	for start: int in _STEM_ROOTS:
 		if _stem_lost.has(start): continue
 		var centres := PackedVector3Array()
@@ -1421,13 +1419,108 @@ func _sample_stems(tw: FilmTower,tick: int) -> void:
 			" span=",snappedf(span,.001)," skew=",snappedf(offset,.001)," y=",snappedf(centres[0].y,.001),
 			" fixed=",bound," support=",bearing," pile=",on_pile," bodies=",",".join(ids))
 
+# The manifold bearing flag also includes unloaded contacts. Check the
+# impulse on that same face, except where a resting seat is already known.
+func _band_contact(tw: FilmTower,body: _RouteBody) -> bool:
+	if tw._deck_seats.has(body.get_instance_id()): return true
+	if not body.bearing: return false
+	if body.sleeping: return true
+	var state := PhysicsServer3D.body_get_direct_state(body.get_rid())
+	if not state: return false
+	for i in state.get_contact_count():
+		var n := state.get_contact_local_normal(i)
+		if n.y>.55 and state.get_contact_impulse(i).dot(n)>0.: return true
+	return false
+
+# Return the first newly supported bay on the original shaft. An intact
+# standing socket lets us follow the post but cannot certify a landing.
+func _band_support(tw: FilmTower,start: int,decks: Dictionary,lower_seats := PackedInt32Array()) -> int:
+	for id in range(start,-1,-16):
+		# A full-site sample visits levels bottom up. Only use a cached
+		# result after proving the socket to that exact lower bay is live.
+		if id!=start and not lower_seats.is_empty(): return lower_seats[id]
+		var u := tw.unit_of[id]
+		var slab := tw.floors[id]
+		if not u or u.retired or u.remnant or not slab or not slab.alive: break
+		var body := decks.get(u) as _RouteBody
+		if body and _band_contact(tw,body): return id
+		var post := tw.columns[id]
+		if not post or not post.alive or post.section<=0.: break
+		var foot: FilmTower.Foot = tw._feet.get(post)
+		if foot:
+			# Read the last solved stroke. Calling reaction() would advance
+			# the compression history and change the next physics step.
+			if foot.law.broken or foot.law.shortening<=foot.law.permanent: break
+			if (foot.support and foot.support.retired) or (foot.seat_part and not foot.seat_part.alive): break
+			if foot.landing:
+				var normal := foot.support.motion.basis*foot.normal if foot.support else foot.normal
+				if normal.y>.55: return id
+				break
+		if id<16 or (tw._socket_loss and tw._socket_loss[id]>=1.): break
+		var lower := tw.unit_of[id-16]
+		if not lower: break
+		if foot:
+			if foot.support!=lower: break
+			continue
+		var node: FilmTower.FloorFrame.Support = tw._standing.get(u)
+		if node and node.section>0. and node.below and node.below.unit==lower: continue
+		# After contact release, the remaining steel only carries tension.
+		# Any later compression must be observed on the body itself.
+		var seam: FilmTower.StoreyLink = tw._seams.get(u)
+		var below := decks.get(lower) as _RouteBody
+		if seam and not seam.broken and not seam.released and seam.area>=.01 and body and below:
+			if seam.high==body.get_instance_id() and seam.low==below.get_instance_id(): continue
+		var crossing: FilmTower.StoreyLink = tw._cross_joint.get(u)
+		if tw._crossings.get(u)!=lower or not crossing or crossing.broken or crossing.released or crossing.area<.01: break
+	return -1
+
+# One sample per original slab, shared by every overlapping 3/4-bay
+# window in check_rocking.py. Missing IDs and broken edges are gaps.
+# Coordinates are integer mm. Bits 1/2 are direct/path support, 4/8
+# are live edges to id+1/id+4, 16 is the original frame solver.
+func _sample_panels(tw: FilmTower,tick: int,decks: Dictionary) -> void:
+	var edges := PackedByteArray()
+	edges.resize(tw.floors.size())
+	for tie in tw._ties:
+		var a := tie.id
+		var b := tie.across
+		if not tie.strip or tie.strip.broken: continue
+		if tie.source!=tw.unit_of[a] or tie.neighbor!=tw.unit_of[b]: continue
+		if b-a==1: edges[a] |= 4
+		elif b-a==4: edges[a] |= 8
+	var seats := PackedInt32Array()
+	seats.resize(tw.floors.size())
+	seats.fill(-1)
+	var cells := PackedStringArray()
+	for id in tw.floors.size():
+		var u := tw.unit_of[id]
+		var slab := tw.floors[id]
+		if not u or u.retired or u.remnant or not slab or not slab.alive: continue
+		var flags := 16 if tw._standing.has(u) else 0
+		seats[id] = _band_support(tw,id,decks,seats)
+		if seats[id]>=0: flags |= 2
+		if seats[id]==id: flags |= 1
+		if (id&3)!=3 and (edges[id]&4 or tw.unit_of[id+1]==u) and tw.domains._edge(tw.floors,id,1)>0.: flags |= 4
+		if (id&12)!=12 and (edges[id]&8 or tw.unit_of[id+4]==u) and tw.domains._edge(tw.floors,id,4)>0.: flags |= 8
+		var point := (u.motion*slab.deformed_point(slab.pos))*1000.
+		cells.append("%d,%d,%d,%d,%d"%[id,roundi(point.x),roundi(point.y),roundi(point.z),flags])
+	print("PANELS tick=",tick," use=",job.uses," data=",";".join(cells))
+
 # Follow four original, adjacent floor bays on storey 12. A disappearing
 # member never hands its label to the fastest chip or the next intact slab.
 # Angle is signed elevation of the chord. Span and internal deviations let
 # the analysis reject a torn row rather than mistake a falling end for roll.
 func _sample_band(tw: FilmTower) -> void:
 	var tick := Engine.get_physics_frames()
-	_sample_stems(tw,tick)
+	var decks := {}
+	if tw.releases:
+		for g in tw.clusters:
+			if g==tw.fixed: continue
+			for d in g.physical():
+				if not is_instance_valid(d.body): continue
+				for u in d.units: decks[u] = d.body
+	_sample_stems(tw,tick,decks)
+	if _watch_panels: _sample_panels(tw,tick,decks)
 	var pts := PackedVector3Array()
 	var rooted := 0
 	var seats := 0
@@ -1452,6 +1545,17 @@ func _sample_band(tw: FilmTower) -> void:
 		_prior_mask = mask
 		return
 	_prior_mask = mask
+	var rigid := 0
+	var supporting := 0
+	var speed := -1.
+	var elapsed := 6.*get_physics_process_delta_time()
+	for i in 4:
+		var seat := _band_support(tw,180+i,decks)
+		if seat==180+i: rigid += 1
+		if seat>=0: supporting += 1
+		if tick==_band_tick+6 and _band_centres.size()==4 and elapsed>0.:
+			speed = maxf(speed,pts[i].distance_to(_band_centres[i])/elapsed)
+	_band_centres = pts
 	var chord := pts[3]-pts[0]
 	var signed_angle := rad_to_deg(atan2(chord.y,Vector2(chord.x,chord.z).length()))
 	var residual := maxf(pts[1].distance_to(pts[0].lerp(pts[3],1./3.)),pts[2].distance_to(pts[0].lerp(pts[3],2./3.)))
@@ -1484,7 +1588,8 @@ func _sample_band(tw: FilmTower) -> void:
 		" span=",snappedf(chord.length(),.001)," skew=",snappedf(residual,.001),
 		" drop=",snappedf(origin.y-centre.y,.001)," dx=",snappedf(centre.x-origin.x,.001),
 		" dz=",snappedf(centre.z-origin.z,.001),
-		" fixed=",rooted," bearing=",seats," pile_contacts=",tw.bearing_steps,side)
+		" fixed=",rooted," bearing=",seats," pile_contacts=",tw.bearing_steps,side,
+		" rigid=",rigid," supporting=",supporting," speed=",snappedf(speed,.001))
 
 var _prior_mask := 15
 
@@ -1551,6 +1656,14 @@ func _route_report(tw: FilmTower,label: String) -> void:
 		" lost=",tw.pile.support_losses," resettled=",tw.pile.resettled,
 		" split=",tw.pile.secondary_count," manual=",tw.pile.recovered," left=",job.time)
 
+# Delay only the replay driver's next action. Run on the physics clock
+# with the tree's pause state, so impact stops do not consume the hold.
+func _opening_hold() -> void:
+	_replay_hold_at = -1
+	print("ROUTE_HOLD start=",Engine.get_physics_frames()," use=",job.uses," seconds=",_replay_hold_for)
+	await get_tree().create_timer(_replay_hold_for,false,true).timeout
+	print("ROUTE_HOLD end=",Engine.get_physics_frames()," use=",job.uses)
+
 func _opening_replay() -> void:
 	var sheet = game.desk.stages
 	click(sheet.rows[0].get_global_rect().get_center())
@@ -1574,6 +1687,11 @@ func _opening_replay() -> void:
 	check(job.balance_value(1.e6,Vector2.ONE*1.e6,0.,1.)<goal,"No clearance credit for exposed or mobile bays")
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--entry="): route = arg.get_slice("=",1)
+		elif arg.begins_with("--hold-at="): _replay_hold_at = int(arg.get_slice("=",1))
+		elif arg.begins_with("--hold-for="): _replay_hold_for = float(arg.get_slice("=",1))
+		elif arg=="--watch-panels": _watch_panels = true
+	if _replay_hold_at<1 or not is_finite(_replay_hold_for) or _replay_hold_for<=0.: _replay_hold_at = -1
+	if _watch_panels or _replay_hold_at>0: _route_name = route
 	if route.begins_with("corner") or route=="stop-after-opening":
 		var corner: int = int(route.trim_prefix("corner"))
 		var sign_x: float = 1. if corner&1 else -1.
@@ -1598,6 +1716,7 @@ func _opening_replay() -> void:
 		await wait_for(.4)
 		await await_tool()
 		var uses := 1
+		if job.uses==_replay_hold_at: await _opening_hold()
 		if "--repeat-corner" in OS.get_cmdline_user_args():
 			for off: Vector3 in [Vector3(9.*sign_x,4.,10.3*sign_z),Vector3(12.8*sign_x,5.,6.*sign_z)]:
 				await wait_for(2.)
@@ -1614,11 +1733,13 @@ func _opening_replay() -> void:
 				await await_tool()
 				uses += 1
 				print("CORNER_RESULT used=",job.uses," hint=",job.info)
+				if job.uses==_replay_hold_at: await _opening_hold()
 		for n in [2,8,22,45]:
 			await wait_for(float(n))
 			_opening_sample(route)
 			check(job.uses==uses,"Expected %d accepted placements at this corner, got %d"%[uses,job.uses])
 			check(job.state=="active" and tw.fixed and tw.fixed.units.size()*10>=count*9 and not tw.escaped_units and job.cash<goal,"Single corner propagated outside local bays")
+		_route_name = ""
 		return
 	var compare := route in ["base","wing","mid","orbit"]
 	var limit := 32
@@ -1727,9 +1848,9 @@ func _opening_replay() -> void:
 			" releases=",tw.releases," crushed=",tw.crushed_units," work=",tw.contact_work,
 			" split=",tw.pile.secondary_count," recovered=",tw.pile.recovered)
 		check(job.uses==before+1,"One accepted action per placement")
-		if compare:
-			_route_report(game.tower,"ROUTE_RESULT")
-			continue
+		if compare: _route_report(game.tower,"ROUTE_RESULT")
+		if job.uses==_replay_hold_at: await _opening_hold()
+		if compare: continue
 		if loose: check(tw.pile.recovered>recovered,"Mounted loose block must fragment")
 		if i<3:
 			check(tw.fixed and tw.fixed.units.size()>=count/2 and job.state=="active","Early loss of the first office")
@@ -1768,7 +1889,7 @@ func _opening_replay() -> void:
 	if compare:
 		_route_report(game.tower,"ROUTE_END")
 		check(job.uses>0,"No accepted inputs in comparison")
-		_route_name = ""
+	_route_name = ""
 	if _detail_pass and not compare: check(_inspected,"Did not enter collapse view")
 	print("OPEN_END state=",job.state," uses=",job.uses," score=",job.cash," credit=",job.credited)
 	if not compare or job.state=="won":

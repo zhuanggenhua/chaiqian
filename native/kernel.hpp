@@ -842,9 +842,9 @@ struct Kernel {
             xx+=w*a*a;xz+=w*a*b;zz+=w*b*b;
             s+=w*stroke;xs+=w*a*stroke;zs+=w*b*stroke;
         }
-        V fit()const{
+        V fit(float width=.69f)const{
             if(!(area>0 && s>0))return {};
-            constexpr float pier=.69f*.69f/12;
+            const float pier=width*width/12;
             float a=xx-x*x/area+area*pier,b=xz-x*z/area,c=zz-z*z/area+area*pier;
             float u=xs-x*s/area,v=zs-z*s/area,det=a*c-b*b;
             if(!(det>0))return {};
@@ -855,8 +855,8 @@ struct Kernel {
         // Condensed section response about the surviving neutral axis.
         // The first moment removes the effect of an arbitrary pin origin.
         float area=0,first=0,second=0;
-        void add(float x,float a){
-            constexpr float pier=.69f*.69f/12;
+        void add(float x,float a,float width=.69f){
+            const float pier=width*width/12;
             area+=a;first+=a*x;second+=a*(x*x+pier);
         }
         float inertia() const{return max(0.f,second-first*first/max(1.e-6f,area));}
@@ -881,6 +881,7 @@ struct Kernel {
     }
     void vertical(V *p,Body a,Body b,Plastic &h,float dt,office_solver::Spatial *space=nullptr) {
         int slot=int(p[0].y);
+        const auto shape=spatial.section[slot];
         if(net.live && (section_return&1) && sockets[slot].attached){
             // Same material edge, new integrator. The supported hinge
             // stores its plastic set in the lower socket basis. It is
@@ -977,7 +978,7 @@ struct Kernel {
                 // its actual axial gap for panel damage, and the extreme
                 // fibre of the individual post for end cracking.
                 float sides=std::abs(local.x)+std::abs(local.z);
-                end_strain=sides*(3*MemberSway::width/MemberSway::length);
+                end_strain=sides*(3*shape.side/shape.span);
                 x=f.x*m.y.dot(n.x);
                 z=f.z*m.y.dot(n.z);
                 local_stroke[i].x=-opening;
@@ -1007,8 +1008,8 @@ struct Kernel {
             }
             if(fibers){
                 float lever=normal_axis.z*f.x-normal_axis.x*f.z;
-                gross.add(lever,f.y);
-                residual.add(lever,(f.y-lost)*(1-tensile[i]));
+                gross.add(lever,f.y,shape.side);
+                residual.add(lever,(f.y-lost)*(1-tensile[i]),shape.side);
             }
             weight+=f.y; loss+=lost;
             eccentric+=arm*(-lost);
@@ -1055,7 +1056,7 @@ struct Kernel {
             // Return towards the plane of the compacted bearing faces.
             // Only the part already loaded in this direction can become
             // permanent. Plastic work is the lost elastic bending energy.
-            V plastic=increments.fit(),elastic=rotation-h.set;
+            V plastic=increments.fit(shape.side),elastic=rotation-h.set;
             float squared=plastic.dot(plastic);
             if(squared>1.e-14f){
                 plastic=plastic*clamp(elastic.dot(plastic)/squared,0.f,1.f);
@@ -1134,7 +1135,7 @@ struct Kernel {
                 float crush=h.shortened[i];
                 float share=seat.y/weight;
                 float closure=-bar.y-crush;
-                constexpr float width=.69f;
+                const float width=shape.side;
                 float cover=max(0.f,1-std::abs(bar.x)/width)*max(0.f,1-std::abs(bar.z)/width);
                 float core=max(0.f,1-crush/(.20f+.33f*solid));
                 overlap|=cover>0 && core>0;
@@ -1199,12 +1200,12 @@ struct Kernel {
             // Condense the post before the pair predictor, neighbour
             // sweep and curvature stencil. Otherwise either of the last
             // two puts the old rigid-column shear stiffness back in.
-            auto law=MemberSway::series(lat,normal*remaining);
+            auto law=MemberSway::series(lat,normal*remaining,shape);
             if(crack_sway){
                 // Do not soften direct compression. The bending branch
                 // alone loses outer fibres after tensile end cracking.
                 float residual=1-MemberSway::cover*clamp(cracked_area/weight,0.f,1.f);
-                law=MemberSway::series(lat,normal*remaining*residual);
+                law=MemberSway::series(lat,normal*remaining*residual,shape);
             }
             lat=law.k;
             section_state[slot].shear*=law.ratio;
@@ -2394,8 +2395,9 @@ inline void bearings(V *p,int bodies,int step,bool geometric=false,Kernel::Beari
             const char *s=std::getenv("CQ_COLUMNS");
             return s ? s[0]=='1' : office_solver::selected()!=office_solver::original;
         }();
+        const auto shape=owner?owner->spatial.section[i]:MemberSway::Section{};
         float lateral=span_law&&attached&&((air[i]&&air[i-step])||frame_columns)?
-            MemberSway::series(1050,2450).k:1050.f;
+            MemberSway::series(1050,2450,shape).k:1050.f;
         V f=V{lateral*delta.x,2450*delta.y,lateral*delta.z}*(-scale);
         float axial_k=2450.f*scale;
         if(defer)sweep->save_foot(i,at,delta,scale,lateral,sweep->axial_cycle && axial_load[i]>0);
@@ -2406,7 +2408,7 @@ inline void bearings(V *p,int bodies,int step,bool geometric=false,Kernel::Beari
         // into each individual column again. Its fixed-end tangent is
         // 4 EI/L with I/A = width^2/12. Torsion is a separate mode.
         const float column_k=frame_columns && attached && geometric && sweep && sweep->use_axes()
-             ?2450.f*MemberSway::width*MemberSway::width/3.f :14500.f;
+             ?2450.f*shape.side*shape.side/3.f :14500.f;
         V flex=(angle+rate*dt)*(-column_k*scale);
         flex.y=-(angle.y+rate.y*dt)*14500.f*scale;
         float bend_loss=0;
@@ -2478,7 +2480,8 @@ inline void bearings(V *p,int bodies,int step,bool geometric=false,Kernel::Beari
                     // in parallel with the elastic reinforcing skeleton.
                     auto &h=sweep->struts[i];
                     float slope=sweep->cyclic_enabled==6?2.f:3.f;
-                    float ks=lateral*scale*section*(sweep->cyclic_enabled==8?.85f:.65f);
+                    const float share=SupportSweep::strut_share(section,sweep->cyclic_enabled);
+                    float ks=lateral*scale*share;
                     f.x+=ks*sweep->face(delta.x,h.slip[0].x,h.slip[1].x,ks,slope);
                     f.z+=ks*sweep->face(delta.z,h.slip[0].z,h.slip[1].z,ks,slope);
                     if(sweep->microslip && sweep->return_steel && axial_load[i]>0){
@@ -2494,11 +2497,11 @@ inline void bearings(V *p,int bodies,int step,bool geometric=false,Kernel::Beari
                         flex.y+=sweep->torsional(i,angle.y+rate.y*dt-hinge.rest.y,scale,section);
                     if(maxwell){
                         auto &v=sweep->viscous[i];
-                        float shear_core=.15f*section*lateral*scale;
+                        float shear_core=.15f*min(1.f,section)*lateral*scale;
                         float axial_core=2450.f*scale*(sweep->axial_cycle && axial_load[i]>0?.25f:1.f);
                         float polar=sweep->radii[i].x+sweep->radii[i].z;
                         float turn_core=14500.f*scale;
-                        if(sweep->twist_loop)turn_core-=.85f*section*scale*min(14500.f,1050.f*polar);
+                        if(sweep->twist_loop)turn_core-=share*scale*min(14500.f,1050.f*polar);
                         f+=sweep->relax(v.motion,delta,{shear_core,axial_core,shear_core});
                         flex+=sweep->relax(v.turn,angle+rate*dt-hinge.rest,{.01f*k,turn_core,.01f*k});
                     }
@@ -2616,7 +2619,7 @@ inline void bearings(V *p,int bodies,int step,bool geometric=false,Kernel::Beari
                         int id=owner->cell(i,std::countr_zero(pins));
                         V pin=owner->net.piers[id];pin.y=base.y;
                         if(space->area[id]>0)
-                            space->column(i-step,i,id,pin,h.rest,h.slip*(1-section),crush,scale*space->area[id]/total,h.damage);
+                            space->column(i-step,i,id,pin,h.rest,h.slip*max(0.f,1-section),crush,scale*space->area[id]/total,h.damage);
                     }
                 }
                 else {
@@ -2681,7 +2684,7 @@ inline void bearings(V *p,int bodies,int step,bool geometric=false,Kernel::Beari
 inline void Kernel::run(V *p,int n) {
     if(p->x==-62 && n==2){
         p[0]={float(spatial.enabled),float(spatial.frames),float(spatial.peak)};
-        p[1]={float(spatial.projections),float(spatial.bridges),0};
+        p[1]={float(spatial.projections),float(spatial.bridges),529};
         return;
     }
     if(p->x==-61 && n==3){
@@ -2706,8 +2709,15 @@ inline void Kernel::run(V *p,int n) {
         net.commit_rims(p+1,p+513,n-513);return;
     }
     if(p->x==-52 && net.live){air::solve(net,p,n);return;}
-    if(p->x==-20 && (n==17||n==273) && !net.live){
-        net.build(p,n==273);
+    if(p->x==-20 && (n==17||n==273||n==529) && !net.live){
+        net.build(p,n>=273);
+        if(n==529 && net.width==16){
+            for(int id=0;id<256;++id){
+                V extent=p[273+id];
+                if(extent.x>0 && extent.y>0 && extent.x==extent.z)
+                    spatial.section[id]={extent.x,extent.y};
+            }
+        }
         if(spatial.enabled){
             if(!std::getenv("CQ_BOND_LAW"))net.bond_law=true;
             if(!std::getenv("CQ_FINITE_TURN"))net.finite_turn=true;

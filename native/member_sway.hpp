@@ -11,8 +11,12 @@ struct MemberSway {
     struct Tangent {
         float k,ratio;
     };
-    static Tangent series(float shear,float axial){
-        float flexural=axial*(width*width/(length*length));
+    // The rest section is independent of the changing bearing area.
+    struct Section {
+        float side=width, span=length;
+    };
+    static Tangent series(float shear,float axial,Section shape={width,length}){
+        float flexural=axial*(shape.side*shape.side/(shape.span*shape.span));
         float fraction=flexural/max(1.e-9f,shear+flexural);
         return {shear*fraction,fraction};
     }

@@ -298,6 +298,12 @@ struct SupportSweep {
     }();
     V lateral_axis[256][2]{};
     float shear_k[256][2]{};
+    // Section is an area relative to the reference pier. Wider piers
+    // already multiply the full stiffness by that area. Only a fraction
+    // of this stiffness may unload plastically, even in an oversized pier.
+    static float strut_share(float section,int cycle){
+        return clamp(section,0.f,1.f)*(cycle==8?.85f:.65f);
+    }
     void set_shear(int i, V x,V z,float k,V stroke,float section){
         lateral_axis[i][0]=x; lateral_axis[i][1]=z;
         for(int j=0;j<2;++j){
@@ -305,7 +311,7 @@ struct SupportSweep {
             if(cyclic_enabled>=6 && lateral==2) {
                 float f=j==0?struts[i].slip[1].x:struts[i].slip[1].z;
                 float u=j==0?stroke.x:stroke.z;
-                float share=section*(cyclic_enabled==8?.85f:.65f);
+                float share=strut_share(section,cyclic_enabled);
                 derivative+=share*((f==u?1.f:f==0?0.f:cyclic_enabled==6?2.f:3.f)-1.f);
             }
             shear_k[i][j]=k*derivative+3*micro_k[i];
@@ -414,7 +420,7 @@ struct SupportSweep {
         auto &s=joints[i].slip;
         float polar=radii[i].x+radii[i].z;
         if(!(polar>0))return 0;
-        float share=section*(cyclic_enabled==8?.85f:.65f);
+        float share=strut_share(section,cyclic_enabled);
         float slope=cyclic_enabled==6?2.f:3.f;
         float k=share*scale*min(14500.f,1050.f*polar);
         float relief=face(angle,s[0].y,s[1].y,k,slope);
@@ -736,7 +742,7 @@ struct SupportSweep {
             }
             section_cycle(i,e,(column_k[i]>0?column_k[i]:14500.f)*t.scale);
             tangent[i]=0;
-            float ks=t.shear*t.scale*section*.85f;
+            float ks=t.shear*t.scale*strut_share(section,cyclic_enabled);
             auto &h=struts[i].slip;
             face(u.x,h[0].x,h[1].x,ks,3);
             face(u.z,h[0].z,h[1].z,ks,3);

@@ -994,6 +994,11 @@ func _assemble_net() -> void:
 	var map: PackedVector3Array
 	if material_network:
 		for p in columns: layout.append(p.pos if p else Vector3.ZERO)
+		if balance_site:
+			# Older installed kernels also accept the original 273 rows.
+			var flags: PackedVector3Array = surface_kernel.solve(PackedVector3Array([Vector3(-62,0,0),Vector3.ZERO]))
+			if flags[1].z==529.:
+				for p in columns: layout.append(p.size if p else Vector3.ZERO)
 		map = surface_kernel.solve(layout)
 	else:
 		map.append(Vector3(4,0,0))
@@ -1207,6 +1212,10 @@ func hide_part(p: Part, retire_batch := false) -> void:
 	if p.plate:
 		var strip: Strip = unit_of[p.cell].strips.get(p.cell)
 		if strip: strip.pick_valid = false
+	if balance_site and p.role==0:
+		# Both faces cache the intersection with this post.
+		if floors[p.cell]: floors[p.cell].bearing_below = -1.
+		if p.cell>=16 and floors[p.cell-16]: floors[p.cell-16].bearing_above = -1.
 	p.sampled_count = -1
 	p.bearing_above = -1.
 	p.bearing_below = -1.

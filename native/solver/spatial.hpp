@@ -30,6 +30,8 @@ struct Spatial {
             dx+=x*(lambda*inv);dw+=inertia(w)*lambda;
         }
     };
+    // Indexed by material cell; stays put when a floor changes owner.
+    MemberSway::Section section[256]{};
     struct Joint {
         int a,b;
         V anchor, gap, turn, k, kr;
@@ -38,6 +40,7 @@ struct Spatial {
         float steel=0,slack=0,cover=1;
         V chord{};
         float coupling=0;
+        float span=MemberSway::length;
     };
     struct Curve {
         int mid,stride;
@@ -257,16 +260,17 @@ struct Spatial {
         auto &history=fibres[id];
         // Shear acts in the chord frame at half span. The mean end
         // rotation is a rigid turn and must cost no shear energy.
-        V middle=pin+V{0,MemberSway::length*.5f,0};
+        const auto shape=section[id];
+        V middle=pin+V{0,shape.span*.5f,0};
         V gap=frame.local(Body{y.q}.relative({x.q},middle))-slip;
         // Resolve compression along the deformed chord and shear
         // relative to the average of the two end directors.
-        V chord=Body{y.q}.relative({x.q},pin)+y.rot().y*MemberSway::length;
+        V chord=Body{y.q}.relative({x.q},pin)+y.rot().y*shape.span;
         V turn=frame.local(frame_turn(frame,y.rot()))-rest;
         auto &cs=cross_section[id];
         // Two-point Gauss integration on each principal axis.
         // Sum A*r^2 = A*width^2/12 for either bending direction.
-        constexpr float half=MemberSway::width*.2886751346f;
+        const float half=shape.side*.2886751346f;
         V point=(Body{x.q}.point(middle)+Body{y.q}.point(middle))*.5f;
         float core=0,draw=0,compressed=0;
         for(int h=0;h<4;h++){
@@ -281,7 +285,7 @@ struct Spatial {
             }
             V arm=(frame*r+y.rot()*r)*.5f;
             V line=chord+y.rot()*r-frame*r;
-            float extension=line.len()-MemberSway::length-rest.cross(r).y;
+            float extension=line.len()-shape.span-rest.cross(r).y;
             f.crushed=max(f.crushed,-extension-.12f);
             float axial_gap=extension+f.crushed;
             f.opening=max(f.opening,axial_gap);
@@ -293,12 +297,12 @@ struct Spatial {
             core+=min(confined,cover+.18f*(1-cover)*steel)*.25f;
             draw+=.25f*f.pulled;compressed+=.25f*f.crushed;
             if(axial>0)joints.push_back({a,b,point+arm,{0,axial_gap,0},{},{0,axial,0},{},{},
-                true,.18f*axial*steel,f.pulled,cover,line});
+                true,.18f*axial*steel,f.pulled,cover,line,0,shape.span});
         }
         cs.active=true;
         history.crushed=max(history.crushed,compressed);
         history.pulled=max(history.pulled,draw);
-        auto law=MemberSway::series(1050,2450*core);
+        auto law=MemberSway::series(1050,2450*core,shape);
         float shear=law.k*scale*(1-clamp(loss,0.f,1.f));
         if(shear>0)joints.push_back({a,b,point,gap,turn,{shear,0,shear},{0,shear,0}});
     }
@@ -306,7 +310,8 @@ struct Spatial {
         auto &x=body[j.a],&y=body[j.b];
         V ra=j.anchor-x.q[4],rb=j.anchor-y.q[4];
         M R=x.rot();
-        for(int h=0;h<6;h++){
+        // The four axial fibres per pier have only one live direction.
+        for(int h=j.post?1:0;h<(j.post?2:6);h++){
             bool angle=h>=3;
             int i=h%3;
             V n=i==0?R.x:i==1?R.y:R.z;
@@ -314,11 +319,11 @@ struct Spatial {
             V stiffness=angle?j.kr:j.k;
             float k=i==0?stiffness.x:i==1?stiffness.y:stiffness.z;
             if(k<=0)continue;
-            V pointA=ra+x.move(ra),pointB=rb+y.move(rb);
+            V pointA=angle?ra:ra+x.move(ra),pointB=angle?rb:rb+y.move(rb);
             V axis=n+x.move(n);
             if(j.post && h==1){
                 V axis_at_end=j.chord+(y.dx-x.dx)+(pointB-rb)-(pointA-ra)
-                    +(x.move(x.rot().y)+y.move(y.rot().y))*(MemberSway::length*.5f);
+                    +(x.move(x.rot().y)+y.move(y.rot().y))*(j.span*.5f);
                 if(axis_at_end.dot(axis_at_end)>1.e-6f)axis=axis_at_end.unit();
             }
             V along=angle?V{}:axis;
@@ -366,8 +371,9 @@ struct Spatial {
             // Its energy is 1/2 EI/L^3 * kink^2. The series flexural
             // branch uses 12 EI/L^3. Do not add a mass-normalised
             // straightening spring independent of the column section.
-            constexpr float slender=MemberSway::width/MemberSway::length;
-            constexpr float curvature_k=2450.f*slender*slender/12.f;
+            const auto shape=section[c.mid];
+            const float slender=shape.side/shape.span;
+            const float curvature_k=2450.f*slender*slender/12.f;
             float k=curvature_k*c.solid*dt2/s[1]->inv;
             // set stores lower minus upper slip, opposite to the geometric kink.
             float error=n.dot(shift)+axis.dot(c.set);

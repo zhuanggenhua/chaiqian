@@ -2885,6 +2885,14 @@ func link_area(id: int) -> float:
 func _bearing_fraction(id: int) -> float:
 	var area := _seat_area(id)
 	if _socket_loss: area *= 1.-_socket_loss[id]
+	if balance_site and area>0.:
+		var cap := floors[id]
+		if not cap or not cap.alive: return 0.
+		var column := columns[id]
+		if column.vox or cap.vox:
+			if cap.bearing_below<0.: cap.bearing_below = _footprint(column,cap,false)
+			return minf(area,cap.bearing_below)*sqrt(cap.fraction)
+		return area
 	if village or area<=0. or not unit_of[id].divided: return area
 	var slab := floors[id]
 	if not slab.alive: return 0.
@@ -2902,12 +2910,41 @@ func _bearing_fraction(id: int) -> float:
 	slab.bearing_below = hits/9.
 	return minf(area,slab.bearing_below)*sqrt(slab.fraction)
 
+# The cut worker tiles the remaining material with disjoint boxes. On
+# a common face their XZ overlaps therefore add without double-counting.
+# A surviving layer further inside the slab cannot fill a missing face.
+static func _footprint(post: Part,slab: Part,above: bool) -> float:
+	var p_face := -.5*post.size.y if above else .5*post.size.y
+	var s_face := .5*slab.size.y if above else -.5*slab.size.y
+	var post_spans := post.spans
+	if post_spans.is_empty():
+		post_spans = [AABB(-.5*post.size,post.size)]
+	var slab_spans := slab.spans
+	if slab_spans.is_empty():
+		slab_spans = [AABB(-.5*slab.size,slab.size)]
+	var offset := post.pos-slab.pos
+	var total := 0.
+	for a in post_spans:
+		if absf((a.position.y if above else a.end.y)-p_face)>.0001: continue
+		var lo := a.position+offset
+		var hi := a.end+offset
+		for b in slab_spans:
+			if absf((b.end.y if above else b.position.y)-s_face)>.0001: continue
+			var dx := minf(hi.x,b.end.x)-maxf(lo.x,b.position.x)
+			if dx<=0.: continue
+			var dz := minf(hi.z,b.end.z)-maxf(lo.z,b.position.z)
+			if dz>0.: total += dx*dz
+	return clampf(total/(post.size.x*post.size.z),0.,1.)
+
 func _seat_area(id: int) -> float:
 	var p := columns[id]
 	if not p or not p.alive or p.section<=0.: return 0.
 	if id<16: return p.section
 	var slab := floors[id-16]
 	if not slab or not slab.alive: return 0.
+	if balance_site and (p.vox or slab.vox):
+		if slab.bearing_above<0.: slab.bearing_above = _footprint(p,slab,true)
+		return minf(p.section,slab.bearing_above)*sqrt(slab.fraction)
 	if not slab.vox: return p.section
 	if slab.bearing_above>=0. and slab.sampled_count==slab.vox.count:
 		return minf(p.section,slab.bearing_above)*sqrt(slab.fraction)
@@ -4092,7 +4129,7 @@ func _spall(g: Cluster,where: Vector3,w: float,level: int = -1) -> void:
 		_grit = .093
 	# In contracts an opened seam can crack cladding. Material loss inside
 	# the frame is already handled by the receiving contact and slab web.
-	if contract_front: return
+	if contract_front or (balance_site and level>=0): return
 	if secondary_cuts+_spalls.size()<18 and (w>.52 or level>0) and _spalls.size()<2:
 		# Buckling and self-chipping follow the breaking face. Otherwise
 		# a stale world-space cut can hit an unrelated falling section.
@@ -4634,8 +4671,8 @@ func _release_column(column: Array[Unit],dir: Vector3,seam: Vector3,path: Bearin
 		# an impact. The material event belongs to the actual rupture.
 		if g.lo==path.unit.level and not _crossings.has(path.unit):
 			seam = g.pose*seam
-			if not contract_front: _spall(g,seam,.58,g.lo)
-			impact.emit(seam,dir,.69)
+			if not (contract_front or balance_site): _spall(g,seam,.58,g.lo)
+			if not balance_site: impact.emit(seam,dir,.69)
 
 var _gravity: float = ProjectSettings.get_setting("physics/3d/default_gravity",9.81)
 
@@ -4676,7 +4713,37 @@ func _transmit(foot: Foot,g: Cluster,below: Cluster,at: Vector3,n: Vector3,react
 	hit.radius = clampf(.6+.063*sqrt(closing*minf(share,80.)),.6,2.4)
 	_queue_strike(hit)
 
-func _step_feet(active: Dictionary) -> void:
+# Removing the rigid toe also removes its Jolt friction constraint.
+# Use the tangential point mass of BOTH participants. Cap friction by the
+# instantaneous compressive reaction and by the impulse to arrest slip.
+static func _friction(v: Vector3,normal: Vector3,inv_mass: float,limit: float,dt: float) -> Vector3:
+	var slip := v.slide(normal)
+	if inv_mass<=0. or dt<=0. or limit<=0.: return Vector3.ZERO
+	return (-slip/(inv_mass*dt)).limit_length(limit)
+
+func _toe_friction(foot: Foot,g: Cluster,below: Cluster,at: Vector3,n: Vector3,load: float,dt: float) -> Vector3:
+	var a := g.body as Body
+	var arm := at-a.position
+	var v := a.linear_velocity+a.angular_velocity.cross(arm)
+	var b := below.body as Body if below else null
+	var lever := Vector3.ZERO
+	if b:
+		lever = at-b.position
+		v -= b.linear_velocity+b.angular_velocity.cross(lever)
+	elif foot.support and _standing.has(foot.support):
+		v -= (_standing[foot.support] as FloorFrame.Support).speed_at(at)
+	var tangent := v.slide(n).normalized()
+	if tangent.is_zero_approx(): return Vector3.ZERO
+	var spin := arm.cross(tangent)
+	var inverse := 1./a.mass+spin.dot(a.get_inverse_inertia_tensor()*spin)
+	if b:
+		spin = lever.cross(tangent)
+		inverse += 1./b.mass+spin.dot(b.get_inverse_inertia_tensor()*spin)
+	elif foot.support:
+		inverse += (1.+(at-foot.support.motion*foot.support.center).cross(tangent).length_squared()/18.)/maxf(1.,foot.support.mass)
+	return _friction(v,n,inverse,load*materials.friction,dt)
+
+func _step_feet(active: Dictionary,dt := 1./90.) -> void:
 	var dirty := {}
 	var forces := []
 	for part: Part in _feet.keys():
@@ -4734,9 +4801,12 @@ func _step_feet(active: Dictionary) -> void:
 			torque = base.basis*foot.hinge.moment(axis.normalized()*angle,foot.law.capacity*H*sound,foot.area)
 			hinge_work += foot.hinge.spent-previous
 			peak_set = maxf(peak_set,foot.hinge.rest.length())
+		var contact := n*reaction
+		if balance_site and foot.landing:
+			contact += _toe_friction(foot,g,below,at,n,reaction,dt)
 		if not below and foot.support and _standing.has(foot.support):
-			_standing[foot.support].load_at(at,-n*reaction,-torque)
-		forces.append([g,below,at,n*reaction,foot.unit.level,torque])
+			_standing[foot.support].load_at(at,-contact,-torque)
+		forces.append([g,below,at,contact,foot.unit.level,torque])
 	for g: Cluster in dirty:
 		if not village and not g.units[0].live:
 			_empty_pending = true
@@ -5097,7 +5167,7 @@ func _consume_crossings(active: Dictionary) -> void:
 		if _contact_bands and not link.released and (link.bend>.023 or link.shear>.14 or link.shortening>.13):
 			_apply_socket_strain(link,u)
 		if link.broken or _edge_result[link.row+12].z>0.: _unbind_crossing(link)
-		if not link.broken and active.has(u):
+		if not link.broken and active.has(u) and not (balance_site and link.released):
 			var lower := _crossings[u] as Unit
 			if active.has(lower): _fit_interface(active[u],active[lower])
 			else: _fit_lower_pose(active[u],lower.motion)
@@ -5471,14 +5541,14 @@ var _frame_active := {}
 var parallel_ticks := 0
 var worker_wait_us := 0
 
-func _prepare_frame() -> Dictionary:
+func _prepare_frame(dt: float) -> Dictionary:
 	_profile_tick = Time.get_ticks_usec()
 	_overloaded = false
 	var active := {}
 	for g in clusters:
 		if g==fixed: continue
 		for d in g.physical(): active[d.units[0]] = d
-	if _feet: _step_feet(active)
+	if _feet: _step_feet(active,dt)
 	if _crossings: _bind_crossings(active)
 	_sample_tick(6)
 	for d: Cluster in active.values():
@@ -5495,7 +5565,7 @@ func _run_frame(dt: float) -> void:
 func _begin_worker(dt: float,dispatch: bool) -> void:
 	var timer := Time.get_ticks_usec() if _detail_trace else 0
 	_reactions.clear()
-	_frame_active = _prepare_frame()
+	_frame_active = _prepare_frame(dt)
 	if _detail_trace: tick_cost[17] += Time.get_ticks_usec()-timer
 	if dispatch:
 		_flight = WorkerThreadPool.add_task(_run_frame.bind(dt),true,"Office frame")
@@ -5515,7 +5585,7 @@ func _step_frame(dt: float,pending_jolt := false) -> void:
 	if not _strained and _feet.is_empty() and not _packed: return
 	var start := Time.get_ticks_usec()
 	var scheduled := _packed
-	var active := _frame_active if scheduled else _prepare_frame()
+	var active := _frame_active if scheduled else _prepare_frame(dt)
 	_frame_active = {}
 	_packed = false
 	if not kernel and (_ties or _frame_was_active): begin_flex()
@@ -6042,6 +6112,9 @@ func _step_supported(dt: float) -> void:
 		_cap_units.clear()
 	for u in fixed.units:
 		var node: FloorFrame.Support = _standing[u]
+		if balance_site and u.level>0 and not node.below:
+			var crossing: StoreyLink = _cross_joint.get(u)
+			if not crossing or crossing.released: continue
 		var lower := node.below.pose if node.below else (node.pose if u.level>0 else Transform3D.IDENTITY)
 		if _crossings.has(u): lower = (_crossings[u] as Unit).motion
 		var rel := node.pose.affine_inverse()*lower
@@ -6320,7 +6393,7 @@ func _step_ties(dt := 1./90.,pending_jolt := false) -> void:
 	for g in clusters:
 		if g==fixed: continue
 		for u in g.units: active[u] = g.deck(u)
-	if _feet: _step_feet(active)
+	if _feet: _step_feet(active,dt)
 	for i in range(_ties.size()-1,-1,-1):
 		var tie := _ties[i]
 		var g: Cluster = active.get(tie.source)
@@ -6682,13 +6755,26 @@ func _crumble(g: Cluster,contact: Vector3,shock: float,unit: Unit=null) -> void:
 	max_split_ms = maxf(max_split_ms,(Time.get_ticks_usec()-start)*.001)
 
 var landing_strokes := 0
+var _rigid_landing := "--rigid-landing" in OS.get_cmdline_user_args()
+
+# The gravity network measures one intact pier against mean bay weight.
+# Invert its axial demand (.215 + .035 * mass / mean) for a fresh seat.
+# Shape ownership can change as storeys detach; it cannot change what
+# the same uncut member supports. _seat applies the remaining fraction
+# and the compression law carries permanent shortening across landings.
+func _landing_strength(p: Part) -> float:
+	var nominal := p.size.x*p.size.z/(.69*.69)
+	var mean := _full_mass/maxi(1,columns.size()-columns.count(null))
+	return maxf(0.,nominal-.215)*mean*_gravity/.035
 
 # Probe the actual sole, not a guessed plane through the cluster centre.
 # A sweep over the next physics step lets a hard landing enter the
 # compression law BEFORE Jolt stops the entire upper mass. If a carve
 # delayed this check, the measured stop can still damage the new seat.
 func _landing(g: Cluster,u: Unit,speed: float,dt: float) -> bool:
-	if speed<1. or g.pose.basis.y.y<.88: return false
+	if _rigid_landing or speed<1. or g.pose.basis.y.y<.88: return false
+	# A lower storey link already solves this toe until it releases.
+	if balance_site and _cross_joint.has(u) and not _cross_joint[u].released: return false
 	var area := 0.
 	for id in u.ids:
 		var p := columns[id]
@@ -6698,7 +6784,7 @@ func _landing(g: Cluster,u: Unit,speed: float,dt: float) -> bool:
 	var loss := .5*g.mass*speed*speed
 	var travel := .32
 	var limit := (1.+.19*area)*load
-	if load+loss/travel<limit: return false
+	if not balance_site and load+loss/travel<limit: return false
 	var made := false
 	var space := get_world_3d().direct_space_state
 	var query := PhysicsRayQueryParameters3D.new()
@@ -6739,7 +6825,8 @@ func _landing(g: Cluster,u: Unit,speed: float,dt: float) -> bool:
 			if (lower!=fixed or not village) and -relative.dot(hit.normal)<1.: continue
 		elif not hit.collider is StaticBody3D:
 			continue
-		var foot := _seat(u,p,p.section,limit/area)
+		var strength := _landing_strength(p) if balance_site else limit/area
+		var foot := _seat(u,p,p.section,strength)
 		if seat:
 			foot.seat_part = seat
 			foot.support = unit_of[seat.cell]
@@ -6925,6 +7012,10 @@ func _check_motion(g: Cluster,dt: float) -> bool:
 	var span := g.hi-g.lo+1
 	var isolated := (recover_bays or contract_front) and retain_panels and g.units.size()==1 and g.units[0].ids.size()==1
 	if isolated and (_cross_joint.has(g.units[0]) or _cross_upper.has(g.units[0])):
+		if balance_site and g.landed and shock>1. and _landing(g.deck(g.units[0]),g.units[0],shock,dt):
+			g.work = 0.
+			g.landed = false
+			return true
 		g.work = 0.
 		return false
 	if isolated and floors[g.units[0].ids[0]].alive:
@@ -8021,7 +8112,9 @@ func _step_storeys(dt: float) -> void:
 					g.peak_level = b.lo
 					worst_demand = link.demand
 				continue
-			_fit_interface(b,a)
+			# A released bar still carries tension. Its concrete toe no
+			# longer follows the lost seat into the next Jolt contact.
+			if not (balance_site and link.released): _fit_interface(b,a)
 			if first_yield_tick<0 and splits==0:
 				prebreak_drop = maxf(prebreak_drop,link.shortening)
 				prebreak_shear = maxf(prebreak_shear,link.shear)

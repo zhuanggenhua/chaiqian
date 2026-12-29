@@ -27,14 +27,31 @@ class Bridge:
 	var ra: Vector3
 	var rb: Vector3
 	var span: Vector3
-	var gauge: float
-	var strength: float
-	var share := 1.
+	# The section changes on attachment or anchor recession. Keep its
+	# float residuals with the bar, never a world-space point or row index.
+	var section_dirty := true
+	var packed_scale: Vector3
+	var packed_residual: Vector3
+	var gauge: float:
+		set(value):
+			gauge = value
+			section_dirty = true
+	var strength: float:
+		set(value):
+			strength = value
+			section_dirty = true
+	var share: float = 1.0:
+		set(value):
+			share = value
+			section_dirty = true
 	var distributed: bool = false
 	var embed: Vector3
 	var depth_a: int = 0
 	var depth_b: int = 0
-	var grip: float = 1.
+	var grip: float = 1.0:
+		set(value):
+			grip = value
+			section_dirty = true
 	var lane := 1
 	var set_length := 0.
 	var work := 0.
@@ -330,25 +347,28 @@ var _anchor_rows: Dictionary[Structure.Part,int] = {}
 var bridge_rows := 0
 var bridge_verified := 0
 
-func _anchor_index(rows: PackedVector3Array,active: Dictionary,standing: Dictionary,folds: Dictionary,u: Structure.Unit,p: Structure.Part) -> int:
-	var first: int = _anchor_rows.get(p,0)
-	if first: return first
+func _append_anchor(rows: PackedVector3Array,active: Dictionary,standing: Dictionary,folds: Dictionary,u: Structure.Unit,p: Structure.Part) -> int:
+	var grid := p.plate!=null and p.plate.active
+	if grid and p.plate.grid.size()!=25: return 0
 	var body: int = _body_rows.get(u,0)
+	var first := rows.size()
 	if not body:
 		var d: Structure.Cluster = active.get(u)
-		var s: Frame.Support = standing.get(u)
+		var s: Frame.Support = null if d else standing.get(u)
 		if not d and not s: return 0
-		body = rows.size()
+		body = first
+		first += 12
 		_body_rows[u] = body
-		rows.resize(body+12)
+		rows.resize(first+7)
 		var pose := u.motion
 		rows[body] = pose.basis.x
 		rows[body+1] = pose.basis.y
 		rows[body+2] = pose.basis.z
 		rows[body+3] = pose.origin
 		var mass := d.inverse_mass if d else u.mass
-		rows[body+11] = Vector3(mass,0,int(d==null))
-		rows[body+11].y = mass-rows[body+11].x
+		var packed_mass := Vector3(mass,0,int(d==null))
+		packed_mass.y = mass-packed_mass.x
+		rows[body+11] = packed_mass
 		if d:
 			rows[body+4] = d.frame_center
 			rows[body+5] = d.frame_v
@@ -361,21 +381,20 @@ func _anchor_index(rows: PackedVector3Array,active: Dictionary,standing: Diction
 			rows[body+5] = s.velocity
 			rows[body+6] = s.spin
 			rows[body+7] = s.offset
-	var grid := p.plate!=null and p.plate.active
-	if grid and p.plate.grid.size()!=25: return 0
-	first = rows.size()
+	else:
+		rows.resize(first+7)
 	_anchor_rows[p] = first
-	rows.resize(first+7)
 	rows[first] = Vector3(body,int(grid),int(p.fitted))
 	var loss := p.loss()
 	rows[first+1] = Vector3(p.pos.y,p.size.y,loss)
 	var fold: Fold = folds.get(p.cell) if p.fitted else null
 	rows[first+2] = Vector3(loss-rows[first+1].z,int(fold!=null),0.)
 	if p.fitted:
-		rows[first+3] = p.frame.basis.x
-		rows[first+4] = p.frame.basis.y
-		rows[first+5] = p.frame.basis.z
-		rows[first+6] = p.frame.origin
+		var frame: Transform3D = p.frame
+		rows[first+3] = frame.basis.x
+		rows[first+4] = frame.basis.y
+		rows[first+5] = frame.basis.z
+		rows[first+6] = frame.origin
 	if grid: rows.append_array(p.plate.grid)
 	if fold:
 		rows.append(fold.axis*fold.omega)
@@ -399,21 +418,36 @@ func _bridge_packet(tower: Node,active: Dictionary,dt: float) -> PackedVector3Ar
 	rows[0] = Vector3(-69,_intact.size(),dt)
 	rows[1] = Vector3(dt-rows[0].z,0,0)
 	var j := 2
+	# Consecutive fibres usually use the same two seats. Reuse their
+	# addresses only within this solve, in the original encounter order.
+	var prev_left: Structure.Part
+	var prev_right: Structure.Part
+	var left := 0
+	var right := 0
 	for link in _intact:
-		var left := _anchor_index(rows,active,standing,folds,link.a,link.left)
-		var right := _anchor_index(rows,active,standing,folds,link.b,link.right)
-		if not left or not right or rows.size()>=100000:
-			rows.clear()
-			break
+		if link.left!=prev_left or link.right!=prev_right:
+			prev_left = link.left
+			prev_right = link.right
+			left = _anchor_rows.get(prev_left,0)
+			if not left: left = _append_anchor(rows,active,standing,folds,link.a,prev_left)
+			right = _anchor_rows.get(prev_right,0)
+			if not right: right = _append_anchor(rows,active,standing,folds,link.b,prev_right)
+			if not left or not right or rows.size()>=100000:
+				rows.clear()
+				break
 		rows[j] = Vector3(left,right,int(link.distributed))
 		rows[j+1] = link.ra
 		rows[j+2] = link.rb
 		var section := Vector3(link.gauge,link.strength,link.set_length)
-		var scale := Vector3(link.share,link.grip,0.)
-		scale.z = link.share-scale.x
+		if link.section_dirty:
+			var scale := Vector3(link.share,link.grip,0.)
+			scale.z = link.share-scale.x
+			link.packed_scale = scale
+			link.packed_residual = Vector3(link.gauge-section.x,link.strength-section.y,link.grip-scale.y)
+			link.section_dirty = false
 		rows[j+3] = section
-		rows[j+4] = scale
-		rows[j+5] = Vector3(link.gauge-section.x,link.strength-section.y,link.grip-scale.y)
+		rows[j+4] = link.packed_scale
+		rows[j+5] = link.packed_residual
 		j += 6
 	_body_rows.clear()
 	_anchor_rows.clear()

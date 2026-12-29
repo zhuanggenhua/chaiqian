@@ -178,5 +178,18 @@ int main(){
     arc.set={};
     solver.project_curve(arc,1.f/8100);
     assert(solver.body[1].linear.dot(drift)<0);
+    // A catalogue change must alter the fibre spacing and clear span
+    // without manufacturing stress at rest.
+    b[3]={};
+    init();
+    solver.section[64]={.96f,3.10f};
+    solver.column(0,1,64,{},{},{},0,2,0);
+    assert(solver.joints.size()==5);
+    const auto &fibre=solver.joints[0];
+    assert(std::abs(fibre.anchor.y-1.55f)<1.e-5f);
+    assert(std::abs(fibre.anchor.x+.96f*.2886751346f)<1.e-5f);
+    assert(fibre.gap.len()<1.e-5f && fibre.span==3.10f);
+    solver.solve(2);
+    assert(b[11].len()<.001f);
     std::puts("spatial: six axes, skew tangent, pressure limits, fibre history, transfer, plastic drift and momentum OK");
 }
