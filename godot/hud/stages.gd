@@ -5,19 +5,9 @@ const Plan = preload("res://office/site_plan.gd")
 const Firm = preload("res://office/firm.gd")
 const Plate = preload("res://office/equipment_plate.gd")
 const SAVE := "user://shunchai-stages.cfg"
-const NAMES := ["南街旧址","留下底商","空场试炮","握手楼","折返球","街坊公约","临街旧厂","天井内楼"]
-const OUTCOMES := [
-	"已交地。轨道建设处将另请施工队建地铁口。",
-	"沿街铺面已交回商户，楼上改造队明早进场。",
-	"已交地。公交公司接手建设停车场。",
-	"榕安里打通了消防通道，隔壁送来一面锦旗。",
-	"反弹作业通过验收，匝道施工队可以进场了。",
-	"场地已移交街道办，社区食堂由街道筹建。",
-	"厂区腾出了装卸位，冷链车不用再占道排队。",
-	"内楼让出了采光井，老街最后一份委托已交付。"
-]
+const NAMES := ["拆旧办公楼","只拆楼上","炮车拆楼","拆中间楼","反弹拆楼","保护邻楼","拆旧厂房","天井拆楼"]
 const TASKS := [
-	"让楼体失衡，借倒塌清场","拖动切割，避开红框",
+	"点楼体安装，再点起爆","拖动切割楼上，避开一楼店铺",
 	"按住蓄力，松开发射","限时拆除，避开邻楼",
 	"拆除 %d 个分区，2 发造成反弹破坏","拆除 %d 个分区，邻损不超过 ¥500",
 	"避开卷帘门反弹，拆除 %d 个分区","高抛入井命中，拆除 %d 个分区"
@@ -40,7 +30,6 @@ var buy_btn := Button.new()
 var back_btn := Button.new()
 var quote := Button.new()
 var base_btn := Button.new()
-var visit_btn := Button.new()
 var campaign := true
 var shopping := false
 var complete := false
@@ -96,10 +85,9 @@ func setup(desk: CanvasLayer) -> void:
 	_bind(launch,"开工",confirm)
 	_bind(company,"专项合同",desk.contracts)
 	_bind(arcade_btn,"自由挑战",change_mode)
-	_bind(shop_btn,"设备与设施",toggle_shop)
+	_bind(shop_btn,"采购与升级",toggle_shop)
 	_bind(quote,"查看设备",toggle_shop)
 	_bind(base_btn,"公司基地",base_visit)
-	_bind(visit_btn,"看建成后",review)
 	_bind(buy_btn,"确认购置",purchase)
 	_bind(back_btn,"返回委托",toggle_shop)
 	for i in Firm.EQUIPMENT.size()+Firm.FACILITY_NAMES.size():
@@ -182,10 +170,6 @@ func toggle_shop() -> void:
 func base_visit() -> void:
 	owner_desk.game.renewal.base(shopping)
 
-func review() -> void:
-	if owner_desk.firm.invoices[selected]>0:
-		owner_desk.game.renewal.review(selected)
-
 func choose(id: int) -> void:
 	product = id
 	board.notice = ""
@@ -214,7 +198,6 @@ func _layout() -> void:
 	launch.disabled = false
 	shop_btn.visible = campaign
 	base_btn.visible = campaign
-	visit_btn.visible = campaign and not shopping and not complete and owner_desk.firm.invoices[selected]>0
 	quote.visible = campaign and not shopping and not complete
 	buy_btn.visible = shopping
 	back_btn.visible = shopping
@@ -245,6 +228,7 @@ func _draw() -> void:
 	if campaign:
 		board.paint()
 		return
+	if selected==1: owner_desk.draw_protection(self)
 	var y := rows[0].position.y-118.
 	var spec := terms(selected)
 	var tool: int = Firm.TOOLS[mini(selected,3)]

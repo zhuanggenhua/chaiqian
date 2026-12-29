@@ -387,7 +387,7 @@ func _layout() -> void:
 		panel.queue_redraw()
 		return
 	_button(back,Vector2(32,20),"‹  返回采购" if mode=="base" and from_shop else "‹  返回委托",true)
-	_button(proceed,Vector2(w-254,y),"设备与设施" if mode=="base" else ("回总览" if scene_id==7 else "下一单"),mode!="review",216.)
+	_button(proceed,Vector2(w-254,y),"采购与升级" if mode=="base" else ("回总览" if scene_id==7 else "下一单"),mode!="review",216.)
 	var turn: bool = (mode=="review" and game.firm.invoices.count(0)<7) or (mode=="base" and (game.firm.levels.max() or game.firm.facilities.has(true)))
 	_button(earlier,Vector2(w*.5-190,y),"‹   上一处",turn)
 	_button(inspect,Vector2(w*.5+10,y),"下一处   ›",turn)

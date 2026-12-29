@@ -297,7 +297,7 @@ func _layout_invoice(w: float) -> void:
 			_invoice_rows.append(["历史已领",_money(_data.best)])
 	else:
 		if _data.fine>0:
-			_invoice_rows.append(["其中底商扣款" if _data.job==1 else "其中邻楼赔偿",_money(_data.fine)])
+			_invoice_rows.append(["其中店铺扣款" if _data.job==1 else "其中邻楼赔偿",_money(_data.fine)])
 		if _data.get("target_clearance",0)>0:
 			_invoice_rows.append(["拆除率","%d%% / %d%%"%[_data.clearance,_data.target_clearance]])
 		elif _data.required>0:
@@ -465,7 +465,8 @@ func _status() -> void:
 			_text("费用 "+_money(_data.expenses),117,129,15,AMBER,103,_bold,RIGHT)
 		elif _data.get("target_clearance",0)>0:
 			var done: bool = _data.clearance>=_data.target_clearance
-			_text("拆除率  %d%% / %d%%"%[_data.clearance,_data.target_clearance],39,129,16,TEAL if done else TYPE,155,_bold)
+			var goal_label := "楼上已拆" if _data.stage==1 else "拆除率"
+			_text(goal_label+"  %d%% / %d%%"%[_data.clearance,_data.target_clearance],37,129,16,TEAL if done else TYPE,161,_bold)
 		else:
 			var fraction := clampf(_data.strain,0.,1.)
 			for i in 7:
@@ -540,6 +541,21 @@ func _paint_equipment(icon: Control, idx: int) -> void:
 
 func _message() -> String:
 	if _data.notice!="": return _data.notice
+	if _data.stage in [0,1]:
+		if _data.get("clearing",false): return ""
+		if not _data.started and _data.get("pedestrians",false):
+			return "先点右上角「疏导行人」，避免误伤"
+		if _data.installed>0 and not _data.busy:
+			return "点右下角「起爆」 · 再点炸弹可收回"
+		if _data.stage==1:
+			if not _data.started and _data.tool==1: return "拖动切割楼上，避开一楼店铺"
+			if _data.get("target_clearance",0)>0 and _data.cash>=_data.goal and _data.clearance<_data.target_clearance:
+				return "收入达标，继续拆楼上至 %d%%"%_data.target_clearance
+			if _data.get("target_clearance",0)>0 and _data.cash<_data.goal and _data.clearance>=_data.target_clearance:
+				return "楼上已拆够，净收入还差 "+_money(_data.goal-_data.cash)
+		if _data.stage==0 and _data.career:
+			if not _data.started: return "点楼体装炸弹，再点「起爆」"
+			if _data.get("uses",0)==1 and _data.cash<_data.goal: return "等楼板落稳再看收入，未达标就继续拆"
 	if _data.stage>=6:
 		var plan: Dictionary = _data.plan
 		if plan.edit:
@@ -653,7 +669,7 @@ func _score(r: Rect2, won: bool) -> void:
 	if won and total>_data.best: _text("新纪录",x+248,top+90,17,TEAL,100,_bold,RIGHT)
 	_canvas.draw_rect(Rect2(x,top+128,348,1),LINE)
 	if _data.fine>0:
-		_text("保留区扣款" if _data.job==1 else "邻损",x,top+154,16,QUIET,106)
+		_text("店铺扣款" if _data.job==1 else "邻损",x,top+154,16,QUIET,106)
 		_text(_money(-_data.fine),x+118,top+154,19,RED,230,_digits,RIGHT)
 		top += 36
 	if _data.expenses>0:

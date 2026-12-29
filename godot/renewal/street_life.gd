@@ -9,6 +9,7 @@ var alert := Button.new()
 var layer := Control.new()
 var stage := -1
 var evacuating := false
+var clearing := false
 var _extent := 0.
 var _last := {}
 var _toast := 0.
@@ -68,6 +69,7 @@ func stop() -> void:
 	stage = -1
 	_toast = 0.
 	evacuating = false
+	clearing = false
 	_last.clear()
 	for p in walkers: p.hide()
 	layer.hide()
@@ -75,12 +77,13 @@ func stop() -> void:
 func clear_path() -> void:
 	if stage<0 or game.order.state!="active" or evacuating: return
 	evacuating = true
+	clearing = true
 	for p in walkers:
 		p.direction = 1. if p.position.x>0. else -1.
 		p.alarm = true
 	alert.hide()
 	_toast = 2.1
-	_notice = "正在疏导，请等行人离场"
+	_notice = "正在疏导，可先装炸弹，等人离开再起爆" if stage==0 else "正在疏导，请等行人离场"
 	_colour = Color("#ffe5bd")
 	layer.queue_redraw()
 
@@ -143,13 +146,20 @@ func tick(dt: float) -> void:
 				if near.distance_squared_to(p.position+Vector3.UP)<1.55: hazard(near,.56)
 		_last[id] = at
 	if not live and alert.visible: alert.hide()
-	if _toast>0.:
-		_toast -= dt/Engine.time_scale
-		layer.queue_redraw()
-		if not live and evacuating and _colour.r>.95 and _colour.g>.8:
+	# Clearance follows the last walker, not a fixed message timeout.
+	if clearing and not live:
+		clearing = false
+		if _toast<=0. or _colour.g>.8:
 			_notice = "通道已清空"
 			_colour = Color("#91eacc")
 			_toast = 1.1
+	if _toast>0.:
+		_toast -= dt/Engine.time_scale
+		layer.queue_redraw()
+		if clearing and _toast<=0.:
+			_notice = "正在疏导，请等行人离场"
+			_colour = Color("#ffe5bd")
+			_toast = .5
 	if not live and _toast<=0.: layer.hide()
 
 func _paint() -> void:

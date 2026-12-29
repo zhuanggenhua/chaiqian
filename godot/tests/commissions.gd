@@ -253,7 +253,9 @@ func _views() -> void:
 		if failed: return
 		_firm.invoice(i,6000 if i<6 else 950)
 		_sheet.select(i)
-		await _tap(_sheet.visit_btn,.7)
+		# The archived post-construction artwork has no player-facing route.
+		visit.review(i)
+		await wait_for(.7)
 		check(visit.mode=="review" and visit.scene_id==i,"Open a paid plot")
 		await take("play-new-%02d"%(i+1))
 		await _tap(visit.back,.35)
@@ -334,6 +336,57 @@ func _menu_tour() -> void:
 	await take("play-ui-arcade")
 	await _tap(_sheet.arcade_btn,.45)
 	check(_sheet.campaign and _sheet.selected==0 and _firm.cash==_firm.START,"Return to the original unpaid brief")
+	if "--first-job" in OS.get_cmdline_user_args() and not failed:
+		await _first_job()
+
+func _clear_for_tutorial() -> void:
+	await _clear_street()
+	for i in 75:
+		if not game.renewal.pedestrians.clearing: break
+		check(game.contract_hud._hint.is_empty(),"No firing or cutting prompt during evacuation")
+		await wait_for(.1)
+	await wait_for(1.2)
+	check(not game.renewal.pedestrians.clearing,"Pedestrians have left")
+
+func _first_job() -> void:
+	# Exercise the rental route through the actual board and input controls.
+	var hud = game.contract_hud
+	await _tap(_sheet.launch,.7)
+	check(job.active and job.stage==0 and job.career and _firm.cash==_firm.START,"Start without buying equipment or paying upfront")
+	check("疏导" in hud._hint,"First action points to the street control")
+	await take("play-ui-start")
+	await _clear_for_tutorial()
+	check("装炸弹" in hud._hint,"Placement prompt after clearing street")
+	var point := surface_near(job,target(-8.,40.))
+	check(point.is_finite(),"A visible surface is available")
+	if failed: return
+	motion(point)
+	await wait_for(.2)
+	click(point)
+	await wait_for(.4)
+	check(job.charges.marked.size()==1 and "起爆" in hud._hint and not hud._buttons.ignite.disabled,"Show how to fire the installed charge")
+	await take("play-ui-armed")
+	hud_click("undo")
+	await wait_for(.3)
+	check(job.charges.marked.is_empty() and not job.started and _firm.cash==_firm.START,"Uninstall costs nothing")
+	hud_click("desk")
+	await wait_for(.5)
+	check(_sheet.selected==0 and _firm.invoices[0]==0,"Leaving the site keeps 01 available")
+	# Fixture only for previewing the second job. The full tour earns it.
+	_firm.invoice(0,_firm.JOBS[0].goal)
+	await _tap(_sheet.rows[1],.5)
+	await take("play-ui-shops")
+	await _tap(_sheet.launch,.65)
+	await _clear_for_tutorial()
+	check(job.stage==1 and job.tool==1 and job.target_clearance==67 and "楼上" in hud._hint,"Cut upper floors and protect storefronts")
+	await take("play-ui-cut")
+	hud_click("blast")
+	await ignite_at(target(-3.,3.))
+	await wait_for(.36)
+	check(job.fine==_firm.SHOP_FINE and job.cash==job.paid-job.fine,"One hit in the marked shop deducts exactly once")
+	await take("play-ui-fine")
+	hud_click("desk")
+	await wait_for(.7)
 
 func _upgrade_cannon() -> void:
 	var paid: Array = _firm.invoices.duplicate()
@@ -358,11 +411,7 @@ func _upgrade_cannon() -> void:
 	await wait_for(.65)
 	check(_sheet.is_visible_in_tree() and _sheet.selected==2 and _firm.cash==before-price,"Exit without adding a replay credit")
 	if failed: return
-	await _tap(_sheet.visit_btn,1.1)
-	await _tap(game.renewal.earlier,1.25)
-	await take("play-visit-02")
-	check(game.renewal.scene_id==1,"Revisit the restored street")
-	await _tap(game.renewal.back,.7)
+	check(not game.renewal.visiting() and _sheet.launch.is_visible_in_tree(),"Paid jobs return to the demolition selector")
 	await _tap(_sheet.base_btn,2.)
 	_yard_check()
 	await take("play-yard-final")

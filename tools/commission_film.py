@@ -185,7 +185,7 @@ def timeline(log):
     visit_titles = {f"visit-{i:02}": "回访" + label for i, label in enumerate(sites, 1)}
     for name in visits:
         chapter(name, visit_titles.get(name, "回访已交付地块"), 30)
-    chapter("yard-final", "返回公司基地" if visits else "回访商街和基地", 60 if visits else 168)
+    chapter("yard-final", "返回公司基地", 60)
     for (start, title), (stop, _) in zip(chapters, chapters[1:] + [[frames, ""]]):
         require(0 <= start < stop <= frames, f"Chapter out of range {title}")
     return frames, chapters

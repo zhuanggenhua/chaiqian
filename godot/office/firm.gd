@@ -7,12 +7,14 @@ const VERSION := 4
 const START := 1800
 const JOBS := [
 	{"title":"南街办公楼","goal":5100,"stock":[-1,0],"seconds":150},
-	{"title":"沿街保留区","goal":1550,"stock":[3,3],"seconds":90},
+	{"title":"只拆楼上","goal":1550,"stock":[3,3],"seconds":90},
 	{"title":"钢球炮车","goal":4200,"stock":[0,0,-1],"seconds":150},
 	{"title":"握手楼","goal":3600,"stock":[0,0,6],"seconds":95}
 ]
 const VILLAGE := 3
 const CLEARANCE := [0,67,0,85,85,85]
+const SHOP_LABEL := "一楼店铺 · 勿拆"
+const SHOP_FINE := 450
 const TOOLS := [0,1,2,2]
 const EQUIPMENT := ["局部爆破器","切割钻","钢球炮车"]
 const RENT := [240,480,750]
@@ -99,7 +101,7 @@ func invoice(index: int,score: int) -> Dictionary:
 
 func build_block(id: int) -> String:
 	if id<0 or id>=facilities.size(): return "无此设施"
-	if facilities[id]: return "已建成"
+	if facilities[id]: return "已启用"
 	if invoices[FACILITY_AFTER[id]]==0: return "主线 %02d 验收后开放"%(FACILITY_AFTER[id]+1)
 	if cash<FACILITY_COST[id]: return "资金不足"
 	return ""
@@ -137,7 +139,7 @@ func target(id: int) -> int:
 func objective(id: int) -> String:
 	match id:
 		0: return "落物连锁 %d 次"%target(id)
-		1: return "保留区零扣款"
+		1: return "店铺零扣款"
 		VILLAGE: return "邻损不超 ¥500"
 		_: return "反弹破坏 %d 次"%target(id)
 

@@ -330,7 +330,9 @@ func _qualifies() -> bool:
 
 func _remark() -> String:
 	if state=="won":
-		if career and stage>=0: return game.desk.stages.OUTCOMES[stage]
+		if career and stage>=0:
+			if stage+1>=Stages.NAMES.size(): return "八单全部验收，查看公司结算。"
+			return "下一单  ·  "+Stages.NAMES[stage+1]
 		if village and fine>0: return "拆一栋，顺手给隔壁整了个外立面。"
 		if fine>0: return "这回店租归咱们交。"
 		if career and game.firm.batch%2==0: return Firm.RUSH_QUIPS[job]
@@ -348,7 +350,9 @@ func refresh() -> void:
 		blueprint = {"edit":plan.editing,"cost":plan.cost,"budget":plan.budget,"progress":plan.progress(),"goal":plan.goal,"nodes":plan.count(),"roof_hit":plan.roof_hit,"shots":game.cannon.shots,"entered":plan.entered}
 	hud.present({"plan":blueprint,"stage":stage,"strain":clampf(1.-game.tower.reserve/game.tower.intact_reserve,0.,1.),
 		"can_undo":charges.can_undo(),"dismantled":game.tower.crushed_units,"required":Firm.required_units(stage) if village and stage in [-1,4,5] else 0,
-		"installed":charges.marked.size(),"busy":charges.busy(),"expenses":expenses,
+		"installed":charges.marked.size(),"busy":charges.busy(),"expenses":expenses,"uses":uses,
+		"pedestrians":career and stage in [0,1] and game.renewal.pedestrians.alert.is_visible_in_tree(),
+		"clearing":career and stage in [0,1] and game.renewal.pedestrians.clearing,
 		"partial":game.tower.releases>0 and game.tower.fixed!=null,"released":game.tower.fixed==null,"started":started,"notice":notice,
 		"banks":game.tower.rebound_shots.size(),"challenge":_challenge(),"job":job,"gross":paid,"costs":game.tower.neighbors.costs if village else {},
 		"title":Stages.NAMES[stage] if stage>=0 else JOBS[job].title,"goal":JOBS[job].goal,"cash":cash,
@@ -444,8 +448,8 @@ func _spend() -> void:
 
 func _charge_if_needed(at: Vector3,r: float) -> bool:
 	if not _protected(at,r): return false
-	fine += 450
-	message("侵入保护区，扣除 450")
+	fine += Firm.SHOP_FINE
+	message("碰到一楼店铺，扣 ¥%d"%Firm.SHOP_FINE)
 	return true
 
 func _protected(at: Vector3,r: float) -> bool:
@@ -896,7 +900,7 @@ func _stroke(a: Vector3,b: Vector3) -> void:
 		draw_circle(point,7.,Color("#152136"))
 		draw_circle(point,4.,color)
 	if stroke:
-		var cost := "越界  -¥450" if bad else ("至少 1 m" if length<1. else "切割 ×1")
+		var cost := "碰到店铺  -¥%d"%Firm.SHOP_FINE if bad else ("至少 1 m" if length<1. else "切割 ×1")
 		_hint(q,"%.1f m    %s"%[length,cost],color)
 
 func _damage_labels() -> void:
@@ -940,8 +944,8 @@ func _draw() -> void:
 			corners.append(corners[0])
 			draw_polyline(corners,RED,2.4,true)
 			var label_at := (corners[0]+corners[2])*.5
-			draw_rect(Rect2(label_at-Vector2(39,12),Vector2(78,24)),Color("#a32a28"))
-			draw_string(font,label_at+Vector2(-36,5),"保 留 区",HORIZONTAL_ALIGNMENT_CENTER,72,14)
+			draw_rect(Rect2(label_at-Vector2(66,13),Vector2(132,26)),Color("#a32a28"))
+			draw_string(font,label_at+Vector2(-66,5),Firm.SHOP_LABEL,HORIZONTAL_ALIGNMENT_CENTER,132,15,Color.WHITE)
 	charges.draw(self)
 	if charges.editing: return
 	if tool==2:
@@ -960,7 +964,7 @@ func _draw() -> void:
 		if tool==0 and not charges.can_mount(hit): color = RED
 		if _protected(at,blast if tool==0 else BIT):
 			color = RED
-			_hint(c,"越界  -¥450" if tool==0 else "保留区",RED)
+			_hint(c,"碰到店铺  -¥%d"%Firm.SHOP_FINE,RED)
 		if tool==1 or job==1:
 			draw_circle(c,r,Color(color,.10))
 			draw_arc(c,r,0,TAU,72,color,1.7,true)

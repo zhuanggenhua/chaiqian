@@ -14,10 +14,10 @@ const PRINT := Color("#52605b")
 const RED := Color("#ae3a27")
 const CENTER := HORIZONTAL_ALIGNMENT_CENTER
 const RIGHT := HORIZONTAL_ALIGNMENT_RIGHT
-const TITLES := ["办公楼整体拆除","底商保留施工","钢球炮车作业","榕安里 · 握手楼"]
+const TITLES := ["拆旧办公楼","只拆楼上","钢球炮车作业","榕安里 · 握手楼"]
 const TRAITS := ["定点破拆","精细切割","远程拆除"]
 const GUIDE := ["限 8 枚，点选楼体安装，再手动起爆。","沿外墙拖动切割，保留一层沿街店面。","限 14 发，在路面架设炮车，蓄力发射。","限 10 发，拆除 12 个分区并控制邻损。"]
-const TERMS := ["拆除构件计价，落物造成的破坏也算。","每次侵入红色保留区扣款 ¥450。","钢球反弹和落物破坏均计入收入。","侧倒撞楼、流弹、飞石损坏邻楼均扣款。"]
+const TERMS := ["拆除构件计价，落物造成的破坏也算。","切割或爆破碰到店铺红框，每次扣 ¥%d。"%Firm.SHOP_FINE,"钢球反弹和落物破坏均计入收入。","侧倒撞楼、流弹、飞石损坏邻楼均扣款。"]
 const NOTES := ["点楼体安装，再点拆除，起爆时消耗库存。","沿墙面拖出切割线，松开后沿线逐段钻进。","按住蓄力，松开发射。可借地面反弹打击底层。"]
 
 var game
@@ -349,8 +349,8 @@ func draw_protection(surface: Control) -> void:
 	pts.append(pts[0])
 	surface.draw_polyline(pts,Color("#ff6752"),3,true)
 	var label := (pts[0]+pts[2])*.5
-	surface.draw_rect(Rect2(label-Vector2(42,14),Vector2(84,28)),RED)
-	surface.draw_string(bold,label+Vector2(-42,6),"保留区",CENTER,84,16,LIGHT)
+	surface.draw_rect(Rect2(label-Vector2(70,14),Vector2(140,28)),RED)
+	surface.draw_string(bold,label+Vector2(-70,6),Firm.SHOP_LABEL,CENTER,140,16,LIGHT)
 
 func _draw_shop() -> void:
 	var p := _right
