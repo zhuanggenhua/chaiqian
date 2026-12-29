@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>首关实玩与承重测试</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#11171a;color:#eef4f4;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:2200px;margin:auto;padding:3vw}h1{font-size:1.45rem;margin:0 auto 0 0}nav,header,footer{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+section{display:grid;gap:14px;grid-template-columns:1fr 1fr;margin:18px 0}article{min-width:0}
+video{width:100%;aspect-ratio:16/9;background:black;display:block;margin:10px 0}
+button,select{background:#26343a;color:inherit;border:1px solid #3a4c51;border-radius:6px;padding:.54em .9em;font:inherit;cursor:pointer}
+button:hover,select:hover{border-color:#74dfcd}#play{background:#96e5c7;color:#092525;font-weight:bold;min-width:7em}
+input{width:100%;accent-color:#96e5c7;cursor:pointer}output{font-variant-numeric:tabular-nums;color:#96e5c7}p,small{color:#b0c2c5}small{font-size:.87rem}a{color:#96e5c7}
+footer{margin-top:16px;border-top:1px solid #2a373c;padding-top:16px} @media(max-width:820px){section{grid-template-columns:1fr}}
+</style>
+<main>
+<header><h1>首关实玩与承重测试</h1>
+<select id="mode" aria-label="对照内容">
+<option>首关 · 2D 与 3D</option><option>2D · 两种操作顺序</option>
+<option>四处施工 · 重构前后</option><option>四处后补三处 · 重构前后</option>
+<option>重构后 · 补一处与补三处</option>
+<option>首关 · 换序施工</option><option>首关 · 同机位改动前后</option>
+<option>首关 · 两种施工顺序</option>
+<option>首关 · 只拆一角与持续施工</option><option>此前 · 2D 与旧版首关</option></select></header>
+<section></section>
+<nav><button id="play">一起播放</button><button id="prev">上一帧</button><button id="next">下一帧</button><button id="start">从头看</button>
+<select id="rate" aria-label="播放速度"><option value=".25">0.25 倍</option><option value=".5">0.5 倍</option><option value="1" selected>原速</option></select>
+</nav><footer></footer>
+<p id="note"></p><small>两侧保留原生时长。按事件跳转只对齐观察起点。左右方向键每次各走一帧，空格控制播放。单独拖动进度条可重新对位。视频均静音。</small>
+</main>
+<script>
+const get=s=>document.querySelector(s);
+const clips=[
+ ['rt_run',25,'2D 首关 · 实玩至结算'],
+ ['rt_repeat',25,'2D 首关 · 换序后观察'],
+ ['opening',30,'3D 首关 · 旧计价与残骸'],
+ ['four',30,'此前 · 四处施工'],
+ ['fourhold',30,'本次 · 四处施工'],
+ ['spatial',30,'此前 · 补三处'],
+ ['sectionfall',30,'本次 · 补三处'],
+ ['section_one',30,'本次 · 补一处'],
+ ['support',30,'3D 首关 · 局部开口后继续拆除'],
+ ['support_alt',30,'3D 首关 · 换序施工'],
+ ['support_corner',30,'单角开口 · 原地观察 77 秒']
+];
+const cases=[
+ [0,8,'左侧为 Poki 原作实玩，右侧为 Godot 发布版，通过关卡界面操作。观察开口周围保留下来的构件、局部下沉与停稳后的再拆。两边的楼体和计价不同。',
+  ['第一次',3,3.3],['第二次',10.5,6.3],['第三次',13.9,9.2],['第三次后停手',18.35,15.1],['继续拆除',23.3,15.7],['拆落地残件',34.8,25.4],['偏转',39,44],['验收',44,51]],
+ [0,1,'两次都从第一关重新开始。第二次在第四次操作后停手，保留落下、回摆和重新支承的完整过程。',
+  ['首次操作',3,3],['第三次',13.9,16],['第四次',23.3,28],['第四次之后',27.32,39.34]],
+ [3,4,'均只操作最右侧的办公楼。左侧是旧版延迟倾覆样本，右侧通过停稳检查。两段观察时长不同。',
+  ['首次作用',3,3],['倾斜',12,12],['旧版撞击邻楼',22.5,22.5]],
+ [5,6,'相同的重型施工测试。观察中段在失去连续支撑前的相对转动，以及残段撞击后的二次破碎。',
+  ['首次作用',3,3],['补拆前',10.5,10.5],['中段',14,14],['落地',16,16]],
+ [7,6,'同一栋办公楼，首轮施工相同。第二轮改变施工范围，仍只操作最右侧。左片约 34 秒撞到邻楼，50.7 秒确认停稳，超过规定的观察窗口。',
+  ['首次作用',3,3],['补拆前',10.5,10.5],['倾覆与下沉',30.5,14],['邻楼接触与落地',34.32,16],['观察结束',50,23]],
+ [1,9,'先拆上方，再回到同侧下方。左片在第四次后停手，右片继续施工到验收。',
+  ['第一次',3,3.3],['第三次',16,13],['第四次',28,19.7],['停手观察',39.34,24.5],['继续施工',39.34,51.2],['后续失稳',39.34,65.5],['复查堆积',39.34,120]],
+ [2,8,'同一关、同一镜头，前三次使用相同屏幕落点。随后各自继续施工。对比地面堆积、建筑轮廓和结算进度。',
+  ['第一次',3.3,3.3],['第二次',6.3,6.3],['第三次',9.2,9.2],['第三次后停手',15.1,15.1],['旧版验收时',26,26]],
+ [8,9,'同一栋办公楼，改变施工顺序。两条路线都使用实际的瞄准、安装与起爆操作。录制帧率为 30 fps。',
+  ['第一次',3.3,3.3],['第三次',9.2,13],['第四次',15.7,19.7],['继续施工',22.3,26.1],['大范围失稳',43.5,67]],
+ [10,8,'左侧单独打开一个角，随后不再操作。右侧连续施工。镜头方位不同，观察时间相同处的支承和轮廓。',
+  ['首次施工',3.2,3.2],['开口后',7,7],['十五秒',15,15],['三十秒',30,30],['持续施工后',45,45],['单角观察结束',80,53]],
+ [0,2,'保留上版首关实玩对照，旧版曾在大部分结构仍与基础相连时结算。',
+  ['第一次',3,3.3],['第二次',10.5,6.3],['第三次',13.9,9.2],['落下后',18.35,13.53],['后续清理',34.8,20],['结算',44,26]]
+];
+const players=[0,1].map(i=>{
+ const box=document.createElement('article');
+ box.innerHTML='<header><strong></strong><output style="margin-left:auto"></output></header><video muted playsinline preload="auto"></video><input type="range" min="0" value="0" max="0" aria-label="影片进度"><a target="_blank">打开原片 ↗</a>';
+ get('section').append(box);
+ const q=s=>box.querySelector(s),v=q('video'),r=q('input');
+ const p={v,r,fps:30,seek(t){v.currentTime=Math.min(Math.max(0,t),Math.max(0,v.duration-1/p.fps))},
+ load(n){const [file,fps,title]=clips[n];p.fps=fps;q('strong').textContent=title+' · '+fps+' fps';q('a').href=v.src=file+'.mp4';v.playbackRate=+get('#rate').value}};
+ v.onloadedmetadata=()=>r.max=Math.round(v.duration*p.fps)-1;
+ v.onclick=()=>document.fullscreenElement?document.exitFullscreen():v.requestFullscreen();
+ r.oninput=()=>{pause();p.seek(+r.value/p.fps)};
+ p.show=()=>{r.value=Math.floor(v.currentTime*p.fps+.0001);q('output').textContent=v.currentTime.toFixed(2)+' / '+(v.duration||0).toFixed(2)+' s'};
+ return p;
+});
+function pause(){players.forEach(p=>p.v.pause())}
+function toggle(){if(players.some(p=>!p.v.paused))return pause();if(players.every(p=>p.v.ended))jump(0,0);
+ players.forEach(p=>{if(!p.v.ended)p.v.play().catch(err=>{if(err.name!=='AbortError')get('#note').textContent=err.message})})}
+function jump(...t){pause();players.forEach((p,i)=>p.seek(t[i]))}
+function step(n){pause();players.forEach(p=>p.seek(p.v.currentTime+n/p.fps))}
+function change(){
+ pause();const [l,r,note,...marks]=cases[get('#mode').selectedIndex];
+ players[0].load(l);players[1].load(r);get('#note').textContent=note;
+ get('footer').replaceChildren(...marks.map(([label,a,b])=>{const e=document.createElement('button');e.textContent=label;e.onclick=()=>jump(a,b);return e}))
+}
+get('#mode').onchange=change;get('#rate').onchange=e=>players.forEach(p=>p.v.playbackRate=+e.target.value);
+get('#play').onclick=toggle;get('#prev').onclick=()=>step(-1);get('#next').onclick=()=>step(1);get('#start').onclick=()=>jump(0,0);
+onkeydown=e=>{if(e.target.matches('input,select') || (e.target.matches('button') && e.code==='Space'))return;
+ if(['Space','ArrowLeft','ArrowRight'].includes(e.code)){e.preventDefault();if(e.code==='Space')toggle();else step(e.code==='ArrowLeft'?-1:1)}};
+function draw(){players.forEach(p=>p.show());get('#play').textContent=players.some(p=>!p.v.paused)?'暂停':'一起播放';requestAnimationFrame(draw)}
+change();draw()
+</script></html>

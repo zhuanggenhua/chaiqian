@@ -1,0 +1,7 @@
+[configuration]
+entry_symbol = "office_init"
+compatibility_minimum = "4.6"
+reloadable = false
+
+[libraries]
+windows.x86_64.single = "res://native/office.windows.x86_64.dll"

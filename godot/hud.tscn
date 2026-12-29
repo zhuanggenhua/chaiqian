@@ -1,0 +1,932 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://hud.gd" id="1_hud"]
+
+[ext_resource type="Script" path="res://hud/glyph.gd" id="2_glyph"]
+
+[sub_resource type="SystemFont" id="Plain"]
+font_names = PackedStringArray("Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC")
+font_weight = 400
+
+[sub_resource type="SystemFont" id="Bold"]
+font_names = PackedStringArray("Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC")
+font_weight = 700
+
+[sub_resource type="SystemFont" id="Digits"]
+font_names = PackedStringArray("Bahnschrift", "Segoe UI", "Arial")
+font_weight = 550
+
+[sub_resource type="StyleBoxFlat" id="Plate"]
+bg_color = Color(0.0431, 0.0902, 0.1451, 0.9098)
+border_color = Color(0.8471, 0.9255, 1.0000, 0.2627)
+border_width_left = 1
+border_width_right = 1
+border_width_top = 1
+border_width_bottom = 1
+corner_radius_top_left = 11
+corner_radius_top_right = 11
+corner_radius_bottom_right = 11
+corner_radius_bottom_left = 11
+shadow_color = Color(0.0275, 0.0549, 0.1098, 0.1922)
+shadow_size = 9
+shadow_offset = Vector2(0, 3)
+
+[sub_resource type="StyleBoxFlat" id="Idle"]
+bg_color = Color(0.2000, 0.2745, 0.3608, 0.4980)
+border_color = Color(0.7961, 0.9020, 1.0000, 0.1294)
+border_width_left = 1
+border_width_right = 1
+border_width_top = 1
+border_width_bottom = 1
+corner_radius_top_left = 6
+corner_radius_top_right = 6
+corner_radius_bottom_right = 6
+corner_radius_bottom_left = 6
+
+[sub_resource type="StyleBoxFlat" id="Hot"]
+bg_color = Color(0.3137, 0.4078, 0.5098, 0.7412)
+border_color = Color(0.8000, 0.9059, 1.0000, 0.4196)
+border_width_left = 1
+border_width_right = 1
+border_width_top = 1
+border_width_bottom = 1
+corner_radius_top_left = 6
+corner_radius_top_right = 6
+corner_radius_bottom_right = 6
+corner_radius_bottom_left = 6
+
+[sub_resource type="StyleBoxFlat" id="Selected"]
+bg_color = Color(0.4353, 0.2824, 0.1059, 0.6196)
+border_color = Color(1.0000, 0.6980, 0.2745, 0.9373)
+border_width_left = 1
+border_width_right = 1
+border_width_top = 1
+border_width_bottom = 1
+corner_radius_top_left = 6
+corner_radius_top_right = 6
+corner_radius_bottom_right = 6
+corner_radius_bottom_left = 6
+
+[sub_resource type="StyleBoxFlat" id="Fire"]
+bg_color = Color(1.0000, 0.7059, 0.2863, 1.0000)
+border_color = Color(1.0000, 0.8118, 0.4627, 1.0000)
+border_width_left = 1
+border_width_right = 1
+border_width_top = 1
+border_width_bottom = 1
+corner_radius_top_left = 6
+corner_radius_top_right = 6
+corner_radius_bottom_right = 6
+corner_radius_bottom_left = 6
+
+[sub_resource type="StyleBoxFlat" id="FireHot"]
+bg_color = Color(1.0000, 0.8118, 0.4549, 1.0000)
+border_color = Color(1.0000, 0.9451, 0.7373, 1.0000)
+border_width_left = 1
+border_width_right = 1
+border_width_top = 1
+border_width_bottom = 1
+corner_radius_top_left = 6
+corner_radius_top_right = 6
+corner_radius_bottom_right = 6
+corner_radius_bottom_left = 6
+
+[sub_resource type="StyleBoxFlat" id="FireDown"]
+bg_color = Color(0.9294, 0.5882, 0.1686, 1.0000)
+border_color = Color(1.0000, 0.7333, 0.3059, 1.0000)
+border_width_left = 1
+border_width_right = 1
+border_width_top = 1
+border_width_bottom = 1
+corner_radius_top_left = 6
+corner_radius_top_right = 6
+corner_radius_bottom_right = 6
+corner_radius_bottom_left = 6
+
+[sub_resource type="StyleBoxFlat" id="Key"]
+bg_color = Color(0.0235, 0.0667, 0.1216, 0.4157)
+border_color = Color(0.8196, 0.8863, 1.0000, 0.2980)
+border_width_left = 1
+border_width_right = 1
+border_width_top = 1
+border_width_bottom = 1
+corner_radius_top_left = 4
+corner_radius_top_right = 4
+corner_radius_bottom_right = 4
+corner_radius_bottom_left = 4
+
+[sub_resource type="StyleBoxFlat" id="FireKey"]
+bg_color = Color(0.1961, 0.0863, 0.0000, 0.1098)
+border_color = Color(0.3020, 0.1608, 0.0000, 0.2980)
+border_width_left = 1
+border_width_right = 1
+border_width_top = 1
+border_width_bottom = 1
+corner_radius_top_left = 4
+corner_radius_top_right = 4
+corner_radius_bottom_right = 4
+corner_radius_bottom_left = 4
+
+[sub_resource type="StyleBoxEmpty" id="Clear"]
+
+
+[sub_resource type="Theme" id="Controls"]
+default_font = SubResource("Plain")
+default_font_size = 15
+Button/styles/normal = SubResource("Clear")
+Button/styles/hover = SubResource("Hot")
+Button/styles/pressed = SubResource("Selected")
+Button/styles/hover_pressed = SubResource("Selected")
+Button/styles/disabled = SubResource("Clear")
+Button/styles/focus = SubResource("Clear")
+
+[node name="HUD" type="CanvasLayer"]
+layer = 8
+script = ExtResource("1_hud")
+
+[node name="Monitor" type="Panel" parent="."]
+offset_left = 26
+offset_top = 24
+offset_right = 300
+offset_bottom = 245
+mouse_filter = 2
+theme = SubResource("Controls")
+theme_override_styles/panel = SubResource("Plate")
+
+[node name="Mark" type="Control" parent="Monitor"]
+layout_mode = 0
+offset_left = 18
+offset_top = 17
+offset_right = 52
+offset_bottom = 55
+mouse_filter = 2
+modulate = Color(1.0000, 0.7176, 0.3020, 1.0000)
+script = ExtResource("2_glyph")
+symbol = 0
+
+[node name="Title" type="Label" parent="Monitor"]
+layout_mode = 0
+offset_left = 66
+offset_top = 12
+offset_right = 260
+offset_bottom = 43
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.9647, 0.9765, 1.0000, 1.0000)
+theme_override_fonts/font = SubResource("Bold")
+theme_override_font_sizes/font_size = 22
+text = "南街 / 高楼爆破"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Asset" type="Label" parent="Monitor"]
+layout_mode = 0
+offset_left = 67
+offset_top = 44
+offset_right = 145
+offset_bottom = 62
+mouse_filter = 2
+theme_override_colors/font_color = Color(1.0000, 0.7176, 0.3020, 1.0000)
+theme_override_fonts/font = SubResource("Digits")
+theme_override_font_sizes/font_size = 14
+text = "OFFICE  01"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="TitleRule" type="ColorRect" parent="Monitor"]
+layout_mode = 0
+offset_left = 149
+offset_top = 47
+offset_right = 150
+offset_bottom = 58
+mouse_filter = 2
+color = Color(0.8039, 0.8863, 1.0000, 0.2000)
+
+[node name="Storeys" type="Label" parent="Monitor"]
+layout_mode = 0
+offset_left = 161
+offset_top = 41
+offset_right = 247
+offset_bottom = 62
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.6863, 0.7608, 0.8392, 1.0000)
+theme_override_fonts/font = SubResource("Plain")
+theme_override_font_sizes/font_size = 13
+text = "16 层"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="HeaderRule" type="ColorRect" parent="Monitor"]
+layout_mode = 0
+offset_left = 19
+offset_top = 75
+offset_right = 255
+offset_bottom = 76
+mouse_filter = 2
+color = Color(0.8039, 0.8863, 1.0000, 0.2000)
+
+[node name="VerticalRule" type="ColorRect" parent="Monitor"]
+layout_mode = 0
+offset_left = 131
+offset_top = 93
+offset_right = 132
+offset_bottom = 202
+mouse_filter = 2
+color = Color(0.8039, 0.8863, 1.0000, 0.2000)
+
+[node name="LevelTitle" type="Label" parent="Monitor"]
+layout_mode = 0
+offset_left = 20
+offset_top = 86
+offset_right = 130
+offset_bottom = 107
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.6863, 0.7608, 0.8392, 1.0000)
+theme_override_fonts/font = SubResource("Plain")
+theme_override_font_sizes/font_size = 14
+text = "最弱楼层"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Level" type="Label" parent="Monitor"]
+layout_mode = 0
+offset_left = 19
+offset_top = 106
+offset_right = 130
+offset_bottom = 141
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.9647, 0.9765, 1.0000, 1.0000)
+theme_override_fonts/font = SubResource("Digits")
+theme_override_font_sizes/font_size = 25
+text = "01 F"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="MarginTitle" type="Label" parent="Monitor"]
+layout_mode = 0
+offset_left = 150
+offset_top = 86
+offset_right = 260
+offset_bottom = 107
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.6863, 0.7608, 0.8392, 1.0000)
+theme_override_fonts/font = SubResource("Plain")
+theme_override_font_sizes/font_size = 14
+text = "承载余量"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Margin" type="Label" parent="Monitor"]
+layout_mode = 0
+offset_left = 149
+offset_top = 106
+offset_right = 260
+offset_bottom = 141
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.4627, 0.8784, 0.7608, 1.0000)
+theme_override_fonts/font = SubResource("Digits")
+theme_override_font_sizes/font_size = 25
+text = "+35.8%"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="RemovedTitle" type="Label" parent="Monitor"]
+layout_mode = 0
+offset_left = 20
+offset_top = 149
+offset_right = 130
+offset_bottom = 170
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.6863, 0.7608, 0.8392, 1.0000)
+theme_override_fonts/font = SubResource("Plain")
+theme_override_font_sizes/font_size = 14
+text = "已切除体素"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Removed" type="Label" parent="Monitor"]
+layout_mode = 0
+offset_left = 19
+offset_top = 169
+offset_right = 130
+offset_bottom = 204
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.9647, 0.9765, 1.0000, 1.0000)
+theme_override_fonts/font = SubResource("Digits")
+theme_override_font_sizes/font_size = 23
+text = "0"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="BodiesTitle" type="Label" parent="Monitor"]
+layout_mode = 0
+offset_left = 150
+offset_top = 149
+offset_right = 260
+offset_bottom = 170
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.6863, 0.7608, 0.8392, 1.0000)
+theme_override_fonts/font = SubResource("Plain")
+theme_override_font_sizes/font_size = 14
+text = "活动楼组"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Bodies" type="Label" parent="Monitor"]
+layout_mode = 0
+offset_left = 149
+offset_top = 169
+offset_right = 260
+offset_bottom = 204
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.9647, 0.9765, 1.0000, 1.0000)
+theme_override_fonts/font = SubResource("Digits")
+theme_override_font_sizes/font_size = 23
+text = "0"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Tools" type="Panel" parent="."]
+anchors_preset = -1
+anchor_left = 1
+anchor_top = 0
+anchor_right = 1
+anchor_bottom = 0
+offset_left = -506
+offset_top = 24
+offset_right = -26
+offset_bottom = 79
+mouse_filter = 2
+theme = SubResource("Controls")
+theme_override_styles/panel = SubResource("Plate")
+
+[node name="FpsDot" type="Control" parent="Tools"]
+layout_mode = 0
+offset_left = 16
+offset_top = 24
+offset_right = 23
+offset_bottom = 31
+mouse_filter = 2
+modulate = Color(0.4627, 0.8784, 0.7608, 1.0000)
+script = ExtResource("2_glyph")
+symbol = 8
+
+[node name="Fps" type="Label" parent="Tools"]
+layout_mode = 0
+offset_left = 29
+offset_top = 13
+offset_right = 94
+offset_bottom = 43
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.9647, 0.9765, 1.0000, 1.0000)
+theme_override_fonts/font = SubResource("Digits")
+theme_override_font_sizes/font_size = 15
+text = "60 FPS"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="FpsRule" type="ColorRect" parent="Tools"]
+layout_mode = 0
+offset_left = 99
+offset_top = 15
+offset_right = 100
+offset_bottom = 40
+mouse_filter = 2
+color = Color(0.8039, 0.8863, 1.0000, 0.2000)
+
+[node name="Reset" type="Button" parent="Tools"]
+accessibility_name = "重置"
+tooltip_text = "重置  [R]"
+layout_mode = 0
+offset_left = 108
+offset_top = 8
+offset_right = 182
+offset_bottom = 47
+mouse_filter = 0
+focus_mode = 0
+
+[node name="Icon" type="Control" parent="Tools/Reset"]
+layout_mode = 0
+offset_left = 9
+offset_top = 9
+offset_right = 29
+offset_bottom = 29
+mouse_filter = 2
+modulate = Color(0.8118, 0.8706, 0.9294, 1.0000)
+script = ExtResource("2_glyph")
+symbol = 1
+
+[node name="Word" type="Label" parent="Tools/Reset"]
+layout_mode = 0
+offset_left = 36
+offset_top = 1
+offset_right = 74
+offset_bottom = 37
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.9647, 0.9765, 1.0000, 1.0000)
+theme_override_fonts/font = SubResource("Plain")
+theme_override_font_sizes/font_size = 15
+text = "重置"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Slow" type="Button" parent="Tools"]
+accessibility_name = "慢动作"
+tooltip_text = "慢动作  [T]"
+layout_mode = 0
+offset_left = 186
+offset_top = 8
+offset_right = 278
+offset_bottom = 47
+mouse_filter = 0
+focus_mode = 0
+toggle_mode = true
+
+[node name="Icon" type="Control" parent="Tools/Slow"]
+layout_mode = 0
+offset_left = 9
+offset_top = 9
+offset_right = 29
+offset_bottom = 29
+mouse_filter = 2
+modulate = Color(0.8118, 0.8706, 0.9294, 1.0000)
+script = ExtResource("2_glyph")
+symbol = 2
+
+[node name="Word" type="Label" parent="Tools/Slow"]
+layout_mode = 0
+offset_left = 36
+offset_top = 1
+offset_right = 92
+offset_bottom = 37
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.9647, 0.9765, 1.0000, 1.0000)
+theme_override_fonts/font = SubResource("Plain")
+theme_override_font_sizes/font_size = 15
+text = "慢动作"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Frame" type="Button" parent="Tools"]
+accessibility_name = "透视结构"
+tooltip_text = "透视结构  [F]"
+layout_mode = 0
+offset_left = 282
+offset_top = 8
+offset_right = 390
+offset_bottom = 47
+mouse_filter = 0
+focus_mode = 0
+toggle_mode = true
+
+[node name="Icon" type="Control" parent="Tools/Frame"]
+layout_mode = 0
+offset_left = 9
+offset_top = 9
+offset_right = 29
+offset_bottom = 29
+mouse_filter = 2
+modulate = Color(0.8118, 0.8706, 0.9294, 1.0000)
+script = ExtResource("2_glyph")
+symbol = 3
+
+[node name="Word" type="Label" parent="Tools/Frame"]
+layout_mode = 0
+offset_left = 36
+offset_top = 1
+offset_right = 108
+offset_bottom = 37
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.9647, 0.9765, 1.0000, 1.0000)
+theme_override_fonts/font = SubResource("Plain")
+theme_override_font_sizes/font_size = 15
+text = "透视结构"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Hide" type="Button" parent="Tools"]
+accessibility_name = "隐藏或显示界面"
+tooltip_text = "隐藏或显示界面  [H]"
+layout_mode = 0
+offset_left = 394
+offset_top = 8
+offset_right = 470
+offset_bottom = 47
+mouse_filter = 0
+focus_mode = 0
+
+[node name="Icon" type="Control" parent="Tools/Hide"]
+layout_mode = 0
+offset_left = 9
+offset_top = 9
+offset_right = 29
+offset_bottom = 29
+mouse_filter = 2
+modulate = Color(0.8118, 0.8706, 0.9294, 1.0000)
+script = ExtResource("2_glyph")
+symbol = 4
+
+[node name="Word" type="Label" parent="Tools/Hide"]
+layout_mode = 0
+offset_left = 36
+offset_top = 1
+offset_right = 76
+offset_bottom = 37
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.9647, 0.9765, 1.0000, 1.0000)
+theme_override_fonts/font = SubResource("Plain")
+theme_override_font_sizes/font_size = 15
+text = "隐藏"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Console" type="Panel" parent="."]
+anchors_preset = -1
+anchor_left = 0.5
+anchor_top = 1
+anchor_right = 0.5
+anchor_bottom = 1
+offset_left = -445
+offset_top = -95
+offset_right = 445
+offset_bottom = -11
+mouse_filter = 2
+theme = SubResource("Controls")
+theme_override_styles/panel = SubResource("Plate")
+
+[node name="PointDot" type="Control" parent="Console"]
+layout_mode = 0
+offset_left = 19
+offset_top = 16
+offset_right = 26
+offset_bottom = 23
+mouse_filter = 2
+modulate = Color(1.0000, 0.7176, 0.3020, 1.0000)
+script = ExtResource("2_glyph")
+symbol = 8
+
+[node name="Count" type="Label" parent="Console"]
+layout_mode = 0
+offset_left = 34
+offset_top = 7
+offset_right = 185
+offset_bottom = 31
+mouse_filter = 2
+theme_override_colors/font_color = Color(1.0000, 0.7176, 0.3020, 1.0000)
+theme_override_fonts/font = SubResource("Bold")
+theme_override_font_sizes/font_size = 14
+text = "布点  0 / 8"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Status" type="Label" parent="Console"]
+layout_mode = 0
+offset_left = 18
+offset_top = 29
+offset_right = 183
+offset_bottom = 53
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.9647, 0.9765, 1.0000, 1.0000)
+theme_override_fonts/font = SubResource("Plain")
+theme_override_font_sizes/font_size = 14
+text = "选择楼体表面布点"
+horizontal_alignment = 0
+vertical_alignment = 1
+clip_text = true
+text_overrun_behavior = 3
+
+[node name="StateRule" type="ColorRect" parent="Console"]
+layout_mode = 0
+offset_left = 190
+offset_top = 13
+offset_right = 191
+offset_bottom = 47
+mouse_filter = 2
+color = Color(0.8039, 0.8863, 1.0000, 0.2000)
+
+[node name="Light" type="Button" parent="Console"]
+accessibility_name = "轻击"
+tooltip_text = "轻击  [1]"
+layout_mode = 0
+offset_left = 205
+offset_top = 10
+offset_right = 293
+offset_bottom = 51
+mouse_filter = 0
+focus_mode = 0
+toggle_mode = true
+theme_override_styles/normal = SubResource("Idle")
+
+[node name="Number" type="Panel" parent="Console/Light"]
+layout_mode = 0
+offset_left = 10
+offset_top = 9
+offset_right = 33
+offset_bottom = 32
+mouse_filter = 2
+theme_override_styles/panel = SubResource("Key")
+
+[node name="Digit" type="Label" parent="Console/Light/Number"]
+layout_mode = 0
+offset_left = 0
+offset_top = 0
+offset_right = 23
+offset_bottom = 23
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.7843, 0.8431, 0.9098, 1.0000)
+theme_override_fonts/font = SubResource("Digits")
+theme_override_font_sizes/font_size = 15
+text = "1"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="Word" type="Label" parent="Console/Light"]
+layout_mode = 0
+offset_left = 42
+offset_top = 1
+offset_right = 85
+offset_bottom = 39
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.9647, 0.9765, 1.0000, 1.0000)
+theme_override_fonts/font = SubResource("Bold")
+theme_override_font_sizes/font_size = 16
+text = "轻击"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Normal" type="Button" parent="Console"]
+accessibility_name = "标准"
+tooltip_text = "标准  [2]"
+layout_mode = 0
+offset_left = 301
+offset_top = 10
+offset_right = 389
+offset_bottom = 51
+mouse_filter = 0
+focus_mode = 0
+toggle_mode = true
+button_pressed = true
+theme_override_styles/normal = SubResource("Idle")
+
+[node name="Number" type="Panel" parent="Console/Normal"]
+layout_mode = 0
+offset_left = 10
+offset_top = 9
+offset_right = 33
+offset_bottom = 32
+mouse_filter = 2
+theme_override_styles/panel = SubResource("Key")
+
+[node name="Digit" type="Label" parent="Console/Normal/Number"]
+layout_mode = 0
+offset_left = 0
+offset_top = 0
+offset_right = 23
+offset_bottom = 23
+mouse_filter = 2
+theme_override_colors/font_color = Color(1.0000, 0.7176, 0.3020, 1.0000)
+theme_override_fonts/font = SubResource("Digits")
+theme_override_font_sizes/font_size = 15
+text = "2"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="Word" type="Label" parent="Console/Normal"]
+layout_mode = 0
+offset_left = 42
+offset_top = 1
+offset_right = 85
+offset_bottom = 39
+mouse_filter = 2
+theme_override_colors/font_color = Color(1.0000, 0.7176, 0.3020, 1.0000)
+theme_override_fonts/font = SubResource("Bold")
+theme_override_font_sizes/font_size = 16
+text = "标准"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Heavy" type="Button" parent="Console"]
+accessibility_name = "重击"
+tooltip_text = "重击  [3]"
+layout_mode = 0
+offset_left = 397
+offset_top = 10
+offset_right = 485
+offset_bottom = 51
+mouse_filter = 0
+focus_mode = 0
+toggle_mode = true
+theme_override_styles/normal = SubResource("Idle")
+
+[node name="Number" type="Panel" parent="Console/Heavy"]
+layout_mode = 0
+offset_left = 10
+offset_top = 9
+offset_right = 33
+offset_bottom = 32
+mouse_filter = 2
+theme_override_styles/panel = SubResource("Key")
+
+[node name="Digit" type="Label" parent="Console/Heavy/Number"]
+layout_mode = 0
+offset_left = 0
+offset_top = 0
+offset_right = 23
+offset_bottom = 23
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.7843, 0.8431, 0.9098, 1.0000)
+theme_override_fonts/font = SubResource("Digits")
+theme_override_font_sizes/font_size = 15
+text = "3"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="Word" type="Label" parent="Console/Heavy"]
+layout_mode = 0
+offset_left = 42
+offset_top = 1
+offset_right = 85
+offset_bottom = 39
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.9647, 0.9765, 1.0000, 1.0000)
+theme_override_fonts/font = SubResource("Bold")
+theme_override_font_sizes/font_size = 16
+text = "重击"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="CommandRule" type="ColorRect" parent="Console"]
+layout_mode = 0
+offset_left = 499
+offset_top = 13
+offset_right = 500
+offset_bottom = 47
+mouse_filter = 2
+color = Color(0.8039, 0.8863, 1.0000, 0.2000)
+
+[node name="Undo" type="Button" parent="Console"]
+accessibility_name = "撤销最后一次布点"
+tooltip_text = "撤销最后一次布点  [Backspace]"
+layout_mode = 0
+offset_left = 511
+offset_top = 10
+offset_right = 591
+offset_bottom = 51
+mouse_filter = 0
+focus_mode = 0
+
+[node name="Icon" type="Control" parent="Console/Undo"]
+layout_mode = 0
+offset_left = 9
+offset_top = 10
+offset_right = 29
+offset_bottom = 30
+mouse_filter = 2
+modulate = Color(0.8118, 0.8706, 0.9294, 1.0000)
+script = ExtResource("2_glyph")
+symbol = 5
+
+[node name="Word" type="Label" parent="Console/Undo"]
+layout_mode = 0
+offset_left = 37
+offset_top = 1
+offset_right = 79
+offset_bottom = 39
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.9647, 0.9765, 1.0000, 1.0000)
+theme_override_fonts/font = SubResource("Plain")
+theme_override_font_sizes/font_size = 15
+text = "撤销"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Demo" type="Button" parent="Console"]
+accessibility_name = "演示"
+tooltip_text = "演示  [D]"
+layout_mode = 0
+offset_left = 597
+offset_top = 10
+offset_right = 677
+offset_bottom = 51
+mouse_filter = 0
+focus_mode = 0
+
+[node name="Icon" type="Control" parent="Console/Demo"]
+layout_mode = 0
+offset_left = 9
+offset_top = 10
+offset_right = 29
+offset_bottom = 30
+mouse_filter = 2
+modulate = Color(0.8118, 0.8706, 0.9294, 1.0000)
+script = ExtResource("2_glyph")
+symbol = 6
+
+[node name="Word" type="Label" parent="Console/Demo"]
+layout_mode = 0
+offset_left = 37
+offset_top = 1
+offset_right = 79
+offset_bottom = 39
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.9647, 0.9765, 1.0000, 1.0000)
+theme_override_fonts/font = SubResource("Plain")
+theme_override_font_sizes/font_size = 15
+text = "演示"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Fire" type="Button" parent="Console"]
+accessibility_name = "起爆"
+tooltip_text = "起爆  [空格]"
+layout_mode = 0
+offset_left = 689
+offset_top = 9
+offset_right = 875
+offset_bottom = 52
+mouse_filter = 0
+focus_mode = 0
+theme_override_styles/normal = SubResource("Fire")
+theme_override_styles/hover = SubResource("FireHot")
+theme_override_styles/pressed = SubResource("FireDown")
+
+[node name="Icon" type="Control" parent="Console/Fire"]
+layout_mode = 0
+offset_left = 27
+offset_top = 12
+offset_right = 47
+offset_bottom = 32
+mouse_filter = 2
+modulate = Color(0.1294, 0.0941, 0.0588, 1.0000)
+script = ExtResource("2_glyph")
+symbol = 7
+
+[node name="Word" type="Label" parent="Console/Fire"]
+layout_mode = 0
+offset_left = 53
+offset_top = 1
+offset_right = 111
+offset_bottom = 41
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.1294, 0.0941, 0.0588, 1.0000)
+theme_override_fonts/font = SubResource("Bold")
+theme_override_font_sizes/font_size = 19
+text = "起爆"
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Key" type="Panel" parent="Console/Fire"]
+layout_mode = 0
+offset_left = 116
+offset_top = 10
+offset_right = 162
+offset_bottom = 33
+mouse_filter = 2
+theme_override_styles/panel = SubResource("FireKey")
+
+[node name="Word" type="Label" parent="Console/Fire/Key"]
+layout_mode = 0
+offset_left = 0
+offset_top = -1
+offset_right = 46
+offset_bottom = 23
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.2941, 0.1961, 0.0667, 1.0000)
+theme_override_fonts/font = SubResource("Bold")
+theme_override_font_sizes/font_size = 13
+text = "空格"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="Help" type="Label" parent="Console"]
+layout_mode = 0
+offset_left = 15
+offset_top = 54
+offset_right = 875
+offset_bottom = 78
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.7490, 0.8118, 0.8784, 1.0000)
+theme_override_fonts/font = SubResource("Plain")
+theme_override_font_sizes/font_size = 13
+text = "左键布点     /     右拖旋转     /     滚轮缩放     /     中键平移     /     H  隐藏界面"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[connection signal="pressed" from="Tools/Reset" to="." method="_on_button" binds=["reset"]]
+
+[connection signal="pressed" from="Tools/Slow" to="." method="_on_button" binds=["slow"]]
+
+[connection signal="pressed" from="Tools/Frame" to="." method="_on_button" binds=["frame"]]
+
+[connection signal="pressed" from="Tools/Hide" to="." method="_on_button" binds=["hide"]]
+
+[connection signal="pressed" from="Console/Light" to="." method="_on_button" binds=["light"]]
+
+[connection signal="pressed" from="Console/Normal" to="." method="_on_button" binds=["normal"]]
+
+[connection signal="pressed" from="Console/Heavy" to="." method="_on_button" binds=["heavy"]]
+
+[connection signal="pressed" from="Console/Undo" to="." method="_on_button" binds=["undo"]]
+
+[connection signal="pressed" from="Console/Demo" to="." method="_on_button" binds=["demo"]]
+
+[connection signal="pressed" from="Console/Fire" to="." method="_on_button" binds=["fire"]]

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>南街办公楼 · 破坏过程对照</title>
+<style>
+*{box-sizing:border-box}body{margin:3vw;background:#101918;color:#eef2eb;font:16px/1.5 system-ui,sans-serif}
+main{max-width:1800px;margin:auto}h1{font-size:clamp(22px,2.5vw,36px);margin:.35em 0 .7em}
+header,nav,footer{display:flex;align-items:center;flex-wrap:wrap;gap:.55em}nav{margin-bottom:1.2em}
+button,select{font:inherit;cursor:pointer;color:inherit;background:#253332;border:1px solid #495853;border-radius:.45em;padding:.5em .85em}
+button:is(:hover,:focus),select:hover{border-color:#a8dbbd}#play,button[aria-pressed=true]{background:#9ae0be;color:#10211b}
+section{display:grid;grid-template-columns:1fr 1fr;gap:1.5vw}article{min-width:0}
+time{font:14px ui-monospace,monospace;margin-left:auto;color:#9ae0be}
+video{width:100%;aspect-ratio:16/9;background:black;display:block;margin:.55em 0}
+input{margin:.3em 0 .9em;accent-color:#9ae0be;width:100%}small{color:#b7c4c0}a{color:#a4d3c9}
+footer{border-top:1px solid #475953;padding:1em 0;margin-top:1.5em}p{max-width:72em}
+@media(max-width:840px){section{grid-template-columns:1fr;gap:1.5em}button,select{font-size:13px}}
+</style>
+<main>
+<small>南街办公楼　／　01</small>
+<h1>从局部下沉到残体堆积</h1>
+<nav><button id="play">一起播放</button><select aria-label="播放速度" id="speed"><option value="1">原速</option><option value=".5">半速</option><option value=".25">四分之一速</option></select></nav>
+<section></section>
+<p id="caption"></p>
+<footer><a href="span.mp4">本次完整录像</a> · <a href="span_steel.png">断口原图</a> · <a href="span_heap.png">堆积原图</a> · <a href="office_cells.cmd">游戏入口</a></footer>
+<small>UPV 两层预制混凝土足尺试验由 Nirvan Makoond、Andri Setiawan、Manuel Buitrago、Jose M. Adam 提供，取自
+<a href="https://doi.org/10.1038/s41586-024-07268-5">Nature 补充视频 6</a>，按
+<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> 转为无声 MP4。试验与游戏的结构、荷载和尺度不同，只比较运动过程。两侧保留原生时间轴，游戏以固定步长录制，播放速度不代表实测帧率。</small>
+</main>
+<template>
+<article>
+<header><b></b><time></time></header>
+<video muted playsinline controls preload="auto"></video>
+<input type="range" min="0" step=".001" aria-label="片段时间">
+<header><button>上一帧</button><button>下一帧</button><small></small></header>
+</article>
+</template>
+<script>
+const cuts=[
+ ['倾斜',2.88,35.6,'看相邻楼层从哪里开始分开，哪些楼板还连在一起。'],
+ ['牵连',3.52,37.3,'右侧中间偏左有几层错动的楼板。逐帧看锈红色钢筋从断面拉出并断开。左侧主要看构件相对转动。'],
+ ['触地',10.52,38.1,'左侧换到试验的另一机位。看楼板失去原支撑后如何搭到下层。'],
+ ['继续拆除',12,46.6,'右侧已经大范围倒塌，收入仍低于目标。接下来两次施工要在堆体里找出还连着的残体。'],
+ ['堆积',12,58.5,'左侧仍在下沉，右侧已进入结算。右侧继续播放能看到堆体后段的再次局部运动。'],
+ ['上一版',37.45,36.5,'同一首关的两次独立游戏回放，操作和时长不同。可分别拖动观察断口及残体保留。',true],
+ ['从头看',0,0,'右侧从关卡选择开始，保留完整操作、结算和查看现场过程。']
+];
+const play=document.querySelector('#play'),speed=document.querySelector('#speed');
+const panels=[0,1].map(i=>{
+ const a=document.querySelector('template').content.firstElementChild.cloneNode(true);
+ document.querySelector('section').append(a);
+ const v=a.querySelector('video'),slider=a.querySelector('input');
+ const sync=()=>{slider.value=v.currentTime;a.querySelector('time').textContent=v.currentTime.toFixed(2)+' / '+(v.duration||0).toFixed(2)+' s'};
+ v.onloadedmetadata=()=>{slider.max=v.duration;sync()};
+ v.ontimeupdate=v.onseeked=sync;
+ v.onplay=v.onpause=()=>play.textContent=playing()?'一起暂停':'一起播放';
+ slider.oninput=()=>{stopBoth();v.currentTime=Number(slider.value)};
+ a.querySelectorAll('button').forEach((b,k)=>b.onclick=()=>{
+  stopBoth();
+  const fps=Number(v.dataset.fps);
+  v.currentTime=Math.max(0,Math.round(v.currentTime*fps)+(k?1:-1))/fps;
+ });
+ function cue(old,t){
+  const fps=i||old?30:25,src=i?'span.mp4':old?'cells.mp4':'rc_upv.mp4';
+  a.querySelector('b').textContent=i?'本次实机 · 首关':old?'上一版实机 · 首关':'足尺试验 · UPV';
+  a.querySelector('small').textContent=fps+' 帧／秒';
+  v.dataset.fps=fps;
+  if(v.getAttribute('src')!==src)v.src=src;
+  v.defaultPlaybackRate=v.playbackRate=Number(speed.value);
+  v.currentTime=t;
+ }
+ return {v,cue};
+});
+function stopBoth(){panels.forEach(({v})=>v.pause())}
+function playing(){return panels.some(({v})=>!v.paused)}
+play.onclick=()=>playing()?stopBoth():panels.forEach(({v})=>{if(!v.ended)v.play()});
+speed.onchange=()=>panels.forEach(({v})=>v.playbackRate=Number(speed.value));
+const buttons=cuts.map(([title,left,right,text,old])=>{
+ const b=document.createElement('button');
+ b.textContent=title;
+ document.querySelector('nav').append(b);
+ b.onclick=()=>{
+  stopBoth();buttons.forEach(el=>el.setAttribute('aria-pressed',String(el===b)));
+  panels[0].cue(old,left);panels[1].cue(false,right);
+  document.querySelector('#caption').textContent=text;
+ };
+ return b;
+});
+buttons[0].click();
+</script></html>

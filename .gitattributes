@@ -5,3 +5,5 @@
 *.bin -text
 *.png -text
 *.gz -text
+*.dll -text
+*.res -text

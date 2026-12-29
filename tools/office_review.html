@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>办公楼连锁倒塌 · 逐帧对照</title>
+<style>
+*{box-sizing:border-box}body{background:#14191e;color:#eef2f3;font:16px/1.5 system-ui;margin:0 auto;padding:3vw;max-width:2200px}
+h1{font-size:clamp(20px,2vw,32px);font-weight:600;margin:0 0 1em}a{color:#86dcc9}
+main{display:grid;grid-template-columns:1fr 1fr;gap:16px}figure{margin:0;min-width:0}
+video,img{width:100%;aspect-ratio:16/9;object-fit:contain;background:#090b0d}figcaption,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+figcaption{justify-content:space-between;margin-bottom:10px}input{width:100%;margin:20px 0;accent-color:#76debd}
+button,select,output{background:#293239;color:inherit;padding:8px 13px;border:0;border-radius:6px;font:inherit}
+output{font-variant-numeric:tabular-nums;background:none;margin-left:auto}button,select{cursor:pointer}
+button:hover{background:#40545c}#play{background:#76debd;color:#102b28}p{color:#aab8bf;font-size:14px}
+@media(max-width:740px){main{grid-template-columns:1fr}button,select{padding:5px 9px}}
+</style>
+<h1>办公楼连锁倒塌 · 逐帧对照</h1>
+<main>
+<figure><figcaption><span id="label">本次实录</span><a id="primary" href="office-block.mp4">打开原片</a></figcaption>
+<video muted playsinline preload="auto"></video></figure>
+<figure><figcaption><select id="mode" aria-label="对照来源"><option>上次实录</option><option>Aftershock · 22.30 秒静帧</option><option>Rubble Trouble · 第三次操作后</option></select>
+<a id="link" href="chain.mp4">打开原片</a></figcaption>
+<video muted playsinline preload="auto"></video>
+<img hidden src="../cq-commit/references/ref669.png" alt="原作参考"></figure>
+</main>
+<input type="range" min="0" max="788" value="0" aria-label="帧">
+<nav>
+<button id="play">播放</button><button id="prev">上一帧</button><button id="next">下一帧</button>
+<select id="rate" aria-label="播放速度"><option value="1">原速</option><option value=".5">半速</option><option value=".25">四分之一速</option></select>
+<button data-frame="186">6.2 秒</button><button data-frame="246">8.2 秒</button><button data-frame="788">末帧</button>
+<output aria-live="off"></output>
+</nav>
+<p id="hint">两段实录以各自开头为零点，按 30 帧每秒对齐。空格播放或暂停，方向键逐帧。录制帧率不代表实时性能。</p>
+<script>
+const el=s=>document.querySelector(s), [current,old]=document.querySelectorAll('video')
+const bar=el('input'), toggle=el('#play'), mode=el('#mode'), still=el('img')
+const solvers=location.pathname.endsWith('/solvers.html')
+const spatial=location.pathname.endsWith('/spatial.html')
+if(solvers||spatial){
+  document.title=el('h1').textContent='办公楼承重对照 · 两轮施工'
+  el('#label').textContent='Blast · 默认'
+  mode.options[0].text='XPBD · 竖向约束'
+  el('#primary').href='blast.mp4'
+  el('#link').href='xpbd.mp4'
+  if(spatial){
+    document.title=el('h1').textContent='办公楼 · 三维结构求解对照'
+    el('#label').textContent='Blast 承重 + 三维 XPBD'
+    mode.options[0].text='上版 Blast + 原楼层运动'
+    mode.add(new Option('三维 XPBD · 首轮改一处瞄点'))
+    mode.add(new Option('三维 XPBD · 补拆一处'))
+    mode.add(new Option('三维 XPBD · 不补拆 · 超时样本'))
+    el('#primary').href='spatial.mp4'
+    el('#link').href='blast.mp4'
+  }
+  const marks=document.querySelectorAll('[data-frame]')
+  marks[0].dataset.frame=285
+  marks[0].textContent='第二轮前'
+  marks[1].dataset.frame=436
+  marks[1].textContent='14.53 秒'
+  const jump=document.createElement('button')
+  jump.dataset.frame=452
+  jump.textContent='15.07 秒'
+  marks[1].after(jump)
+  if(spatial){
+    const tilt=jump.cloneNode()
+    tilt.dataset.frame=495
+    tilt.textContent='16.50 秒'
+    jump.after(tilt)
+    const contact=jump.cloneNode()
+    contact.dataset.frame=714
+    contact.textContent='23.80 秒'
+    tilt.after(contact)
+  }
+  el('#hint').textContent='同一栋办公楼，同一镜头。第一轮四处，补拆三处。按影片起点对齐，停顿可能有数帧差异。空格播放或暂停，方向键逐帧。'
+}
+current.src=el('#primary').href
+old.src=el('#link').href
+let running=false, last=0, max=788
+function show(frame){
+  last=Math.min(max,Math.max(0,frame))
+  bar.value=last
+  el('output').value=(last/30).toFixed(2)+' 秒 · 帧 '+last+' / '+max
+}
+function stop(){
+  running=false
+  current.pause()
+  old.pause()
+  toggle.textContent='播放'
+}
+function seek(frame){
+  stop()
+  show(frame)
+  for(const v of [current,old]) v.currentTime=Math.min((last+.1)/30,v.duration-0.02)
+}
+function clockVideo(){
+  return spatial&&!old.hidden&&old.duration>current.duration?old:current
+}
+function follow(){
+  if(!running)return
+  const clock=clockVideo(), peer=clock===current?old:current
+  if(clock.ended||clock.currentTime>=max/30){seek(max);return}
+  show(Math.floor(clock.currentTime*30))
+  if(!old.hidden && !peer.ended && Math.abs(peer.currentTime-clock.currentTime)>1/30 && !peer.seeking)peer.currentTime=Math.min(peer.duration,clock.currentTime)
+  requestAnimationFrame(follow)
+}
+async function play(){
+  if(running){seek(last);return}
+  if(last===max)seek(0)
+  running=true
+  toggle.textContent='暂停'
+  try{
+    await Promise.all((old.hidden?[current]:[current,old]).filter(v=>last/30<v.duration).map(v=>v.play()))
+    follow()
+  }catch(err){if(running){stop();el('#hint').textContent=err.message}}
+}
+toggle.onclick=play
+bar.oninput=()=>seek(Number(bar.value))
+el('#prev').onclick=()=>seek(last-1)
+el('#next').onclick=()=>seek(last+1)
+el('#rate').onchange=e=>current.playbackRate=old.playbackRate=Number(e.target.value)
+mode.onchange=()=>{
+  seek(last)
+  old.hidden=mode.selectedIndex===1||mode.selectedIndex===2
+  if(spatial && !old.hidden){
+    const source=({3:'notch.mp4',4:'offset.mp4',5:'four.mp4'})[mode.selectedIndex]||'blast.mp4'
+    if(old.getAttribute('src')!==source){
+      old.src=source
+      old.currentTime=(last+.1)/30
+      old.playbackRate=current.playbackRate
+    }
+  }
+  still.src=mode.selectedIndex===2?'../cq-commit/references/hold3.png':'../cq-commit/references/ref669.png'
+  still.hidden=!old.hidden
+  if(spatial){
+    const hints={
+      4:'左侧补拆三处，右侧只补拆一处。看 16.50 秒的倾斜。短片结束后保留末帧。',
+      5:'右侧首轮后不再操作。看 23.80 秒的侧倾和邻楼碰撞。该样本没有通过局部破坏和停稳时限检查。'
+    }
+    el('#hint').textContent=hints[mode.selectedIndex]||'左侧第一轮四处，补拆三处。影片按起点对齐，停顿可能有数帧差异。空格播放或暂停，方向键逐帧。'
+    limits()
+  }
+  el('#link').href=old.hidden?still.src:old.src
+  el('#link').textContent=old.hidden?'打开原图':'打开原片'
+}
+for(const b of document.querySelectorAll('[data-frame]'))b.onclick=()=>seek(Number(b.dataset.frame))
+document.onkeydown=e=>{
+  if(e.target.matches('select,input')||e.altKey||e.ctrlKey||e.metaKey)return
+  if(e.code==='Space')play()
+  else if(e.code==='ArrowRight'||e.code==='ArrowLeft')seek(last+(e.code==='ArrowRight'?1:-1))
+  else return
+  e.preventDefault()
+}
+function limits(){
+  if(!Number.isFinite(current.duration)||!Number.isFinite(old.duration))return
+  max=Math.round((spatial?clockVideo().duration:Math.min(current.duration,old.duration))*30)-1
+  bar.max=max
+  const end=el('button[data-frame]:last-of-type')
+  if(end)end.dataset.frame=max
+  show(last)
+}
+current.onloadedmetadata=old.onloadedmetadata=limits
+show(0)
+</script>
+</html>

@@ -1,0 +1,288 @@
+[gd_scene format=3]
+
+[node name="Contract" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="status" type="Control" parent="."]
+layout_mode = 1
+offset_left = 24.0
+offset_top = 24.0
+offset_right = 380.0
+offset_bottom = 144.0
+
+[node name="menu" type="Control" parent="."]
+layout_mode = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -388.0
+offset_top = 24.0
+offset_right = -24.0
+offset_bottom = 78.0
+
+[node name="tools" type="Control" parent="."]
+layout_mode = 1
+anchor_left = 0.5
+anchor_right = 0.5
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = -277.0
+offset_top = -96.0
+offset_right = 277.0
+offset_bottom = -20.0
+
+[node name="bill" type="Control" parent="."]
+visible = false
+layout_mode = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -416.0
+offset_top = 94.0
+offset_right = -24.0
+offset_bottom = 506.0
+
+[node name="survey_hint" type="Control" parent="."]
+visible = false
+layout_mode = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -360.0
+offset_top = 24.0
+offset_right = -162.0
+offset_bottom = 78.0
+
+[node name="prevjob" type="Button" parent="."]
+visible = false
+layout_mode = 1
+offset_left = 191.0
+offset_top = 28.0
+offset_right = 225.0
+offset_bottom = 64.0
+focus_mode = 0
+mouse_default_cursor_shape = 2
+accessibility_name = "上一单"
+
+[node name="nextjob" type="Button" parent="."]
+visible = false
+layout_mode = 1
+offset_left = 227.0
+offset_top = 28.0
+offset_right = 261.0
+offset_bottom = 64.0
+focus_mode = 0
+mouse_default_cursor_shape = 2
+accessibility_name = "下一单"
+
+[node name="reset" type="Button" parent="."]
+layout_mode = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -382.0
+offset_top = 30.0
+offset_right = -306.0
+offset_bottom = 72.0
+focus_mode = 0
+mouse_default_cursor_shape = 2
+accessibility_name = "重试"
+
+[node name="slow" type="Button" parent="."]
+layout_mode = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -300.0
+offset_top = 30.0
+offset_right = -212.0
+offset_bottom = 72.0
+focus_mode = 0
+mouse_default_cursor_shape = 2
+accessibility_name = "慢动作"
+
+[node name="frame" type="Button" parent="."]
+layout_mode = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -206.0
+offset_top = 30.0
+offset_right = -130.0
+offset_bottom = 72.0
+focus_mode = 0
+mouse_default_cursor_shape = 2
+accessibility_name = "透视"
+
+[node name="lab" type="Button" parent="."]
+visible = false
+layout_mode = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -220.0
+offset_top = 30.0
+offset_right = -134.0
+offset_bottom = 72.0
+focus_mode = 0
+mouse_default_cursor_shape = 2
+accessibility_name = "试验场"
+
+[node name="desk" type="Button" parent="."]
+layout_mode = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -124.0
+offset_top = 30.0
+offset_right = -30.0
+offset_bottom = 72.0
+focus_mode = 0
+mouse_default_cursor_shape = 2
+accessibility_name = "回公司"
+
+[node name="blast" type="Button" parent="."]
+layout_mode = 1
+anchor_left = 0.5
+anchor_right = 0.5
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = -270.0
+offset_top = -89.0
+offset_right = -52.0
+offset_bottom = -27.0
+focus_mode = 0
+mouse_default_cursor_shape = 2
+accessibility_name = "局部爆破器"
+
+[node name="Equipment" type="Control" parent="blast"]
+layout_mode = 0
+offset_left = 6.0
+offset_top = 6.0
+offset_right = 84.0
+offset_bottom = 56.0
+mouse_filter = 2
+
+[node name="drill" type="Button" parent="."]
+visible = false
+layout_mode = 1
+anchor_left = 0.5
+anchor_right = 0.5
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = -44.0
+offset_top = -89.0
+offset_right = 174.0
+offset_bottom = -27.0
+focus_mode = 0
+mouse_default_cursor_shape = 2
+accessibility_name = "切割钻"
+
+[node name="Equipment" type="Control" parent="drill"]
+layout_mode = 0
+offset_left = 6.0
+offset_top = 6.0
+offset_right = 84.0
+offset_bottom = 56.0
+mouse_filter = 2
+
+[node name="cannon" type="Button" parent="."]
+visible = false
+layout_mode = 1
+anchor_left = 0.5
+anchor_right = 0.5
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = -270.0
+offset_top = -89.0
+offset_right = -52.0
+offset_bottom = -27.0
+focus_mode = 0
+mouse_default_cursor_shape = 2
+accessibility_name = "钢球炮车"
+
+[node name="Equipment" type="Control" parent="cannon"]
+layout_mode = 0
+offset_left = 6.0
+offset_top = 6.0
+offset_right = 84.0
+offset_bottom = 56.0
+mouse_filter = 2
+
+[node name="camera" type="Button" parent="."]
+visible = false
+layout_mode = 1
+anchor_left = 0.5
+anchor_right = 0.5
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = 290.0
+offset_top = -89.0
+offset_right = 370.0
+offset_bottom = -27.0
+focus_mode = 0
+mouse_default_cursor_shape = 2
+accessibility_name = "切换视角"
+
+[node name="retry" type="Button" parent="."]
+visible = false
+layout_mode = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -394.0
+offset_top = 438.0
+offset_right = -304.0
+offset_bottom = 484.0
+focus_mode = 0
+mouse_default_cursor_shape = 2
+accessibility_name = "重新施工"
+
+[node name="next" type="Button" parent="."]
+visible = false
+layout_mode = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -214.0
+offset_top = 438.0
+offset_right = -46.0
+offset_bottom = 484.0
+focus_mode = 0
+mouse_default_cursor_shape = 2
+accessibility_name = "下一单"
+
+[node name="upgrade" type="Button" parent="."]
+visible = false
+layout_mode = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -296.0
+offset_top = 438.0
+offset_right = -184.0
+offset_bottom = 484.0
+focus_mode = 0
+mouse_default_cursor_shape = 2
+accessibility_name = "升级设备"
+
+[node name="return" type="Button" parent="."]
+visible = false
+layout_mode = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -176.0
+offset_top = 438.0
+offset_right = -46.0
+offset_bottom = 484.0
+focus_mode = 0
+mouse_default_cursor_shape = 2
+accessibility_name = "回公司"
+
+[node name="survey" type="Button" parent="."]
+visible = false
+layout_mode = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -150.0
+offset_top = 24.0
+offset_right = -24.0
+offset_bottom = 78.0
+focus_mode = 0
+mouse_default_cursor_shape = 2
+accessibility_name = "勘查现场"

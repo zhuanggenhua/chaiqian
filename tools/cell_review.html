@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>南街办公楼 · 折弯与堆积</title>
+<style>
+*{box-sizing:border-box}body{background:#131818;color:#e7eae6;font:15px/1.6 system-ui,sans-serif;margin:3vw}main{max-width:1800px;margin:auto}
+h1{font-size:clamp(20px,2.5vw,36px);margin:0}nav,header,footer{display:flex;gap:.55em;align-items:center;flex-wrap:wrap}nav{margin:1.3em 0}
+section{display:grid;gap:1.4vw;grid-template-columns:1fr 1fr}article{min-width:0}
+button,select{background:#293432;color:inherit;border:1px solid #47534e;border-radius:6px;padding:.58em .9em;font:inherit;cursor:pointer}
+button:hover,select:hover{border-color:#93dec4}button[aria-pressed=true],#play{background:#8adabb;color:#091c17}
+video{width:100%;aspect-ratio:16/9;background:black;display:block;margin:.5em 0}
+time{font:15px ui-monospace,monospace;margin-left:auto;color:#99e7ce}input{width:100%;accent-color:#99e7ce}
+a{color:#a6d7cc}p,small{color:#b3bcb8}footer{margin-top:1em;border-top:1px solid #41504c;padding-top:1em}
+@media(max-width:800px){section{grid-template-columns:1fr}button,select{font-size:13px}}
+</style>
+<main>
+<h1>南街办公楼 · 局部失稳到落地</h1>
+<nav><button id="play">一起播放</button><select id="speed" aria-label="两段播放速度"><option value="1">原速</option><option value=".5">半速</option><option value=".25">四分之一速</option></select>
+<button data-cut="0">同角连续破坏</button><button data-cut="1">继续拆除</button><button data-cut="2">倾斜与折弯</button><button data-cut="3">破碎与堆积</button><button data-cut="4">高楼拆除</button><button data-cut="5">中段近景</button><button data-cut="6">2D 残体留存</button></nav>
+<section>
+<article><header><b>全尺寸结构试验 · UPV</b><time></time></header><video muted playsinline controls preload="auto" src="rc_upv.mp4"></video><input type="range" min="0" step=".001" aria-label="试验时间"><header><button>上一帧</button><button>下一帧</button><small>25 帧／秒</small></header></article>
+<article><header><b>首关实机 · 244 个承重单元</b><time></time></header><video muted playsinline controls preload="auto" src="cells.mp4"></video><input type="range" min="0" step=".001" aria-label="游戏时间"><header><button>上一帧</button><button>下一帧</button><small>30 帧／秒</small></header></article>
+</section>
+<p id="caption"></p>
+<footer><a href="cells_corner.mp4">同角长观察</a> · <a href="cells.mp4">完整施工</a> · <a href="cells_detail.mp4">近景</a> · <a href="rc_tower.mp4">法兰克福拆除</a> · <a href="https://poki.com/zh/g/rubble-trouble">2D 玩法来源</a></footer>
+<p>两栋建筑的结构、荷载与破坏条件不同。按钮跳到各自片段，保留原生节奏，可独立拖动或逐帧查看。左侧可切换多机位试验、办公塔拆除实拍和 2D 游戏实玩录像，右侧是 Windows 版游戏主场景固定步长录制。</p>
+<small>两层试验视频由 Nirvan Makoond、Andri Setiawan、Manuel Buitrago、Jose M. Adam 提供，取自 <a href="https://doi.org/10.1038/s41586-024-07268-5">Nature 补充视频 6</a>，按 <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> 转为无声 MP4。高塔拆除片段截取自 <a href="https://commons.wikimedia.org/wiki/File:Sprengung_AfE-Turm.webm">Plenz 原片 27 至 38 秒，转为无声 MP4</a>，<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>。</small></main>
+<script>
+const videos=[...document.querySelectorAll('video')], play=document.querySelector('#play'), speed=document.querySelector('#speed');
+const cuts=[
+ [3.5,1,'右侧三次操作集中在同一角，之后持续观察局部损失有没有扩大。'],
+ [5,25,'右侧再次处理落下的残块。'],
+ [2.4,37.3,'观察相邻楼层的转动和折线。试验仅有两层，不能直接对照倾角或耗时。'],
+ [10.2,40.2,'观察楼板触地后的走向。右侧可拖到末尾检查粉尘散去后的堆积。'],
+ [2,36.2,'左侧从原片 29 秒开始，观察高楼外轮廓的变化。画面中的灰尘遮住了内部构件。'],
+ [2.7,2.3,'右侧取自同一段完整录像，从第 35 秒起。V 键跟随变形的中段，触地后退回堆积全景。'],
+ [33.7,38.5,'左侧是此前的 2D 实玩。分别观察破坏后哪些构件仍互相支撑、哪些残块还需要继续处理。两边操作和计价不同。']
+];
+function stop(){videos.forEach(v=>v.pause())}
+function label(){play.textContent=videos.some(v=>!v.paused)?'一起暂停':'一起播放'}
+videos.forEach((v,i)=>{
+ const article=v.closest('article'), slider=article.querySelector('input'), fps=i?30:25;
+ function sync(){article.querySelector('time').textContent=v.currentTime.toFixed(2)+' / '+(v.duration||0).toFixed(2)+' s';slider.value=v.currentTime}
+ v.onloadedmetadata=()=>{slider.max=v.duration;sync()};v.ontimeupdate=sync;v.onseeked=sync;v.onplay=v.onpause=label;
+ slider.oninput=()=>{stop();v.currentTime=Number(slider.value)};
+ article.querySelectorAll('button').forEach((b,k)=>b.onclick=()=>{stop();v.currentTime=(Math.round(v.currentTime*fps)+(k?1:-1))/fps});
+});
+play.onclick=()=>{if(videos.some(v=>!v.paused))stop();else videos.forEach(v=>v.play())};
+speed.onchange=()=>videos.forEach(v=>v.playbackRate=Number(speed.value));
+const buttons=document.querySelectorAll('[data-cut]');
+buttons.forEach((b,i)=>b.onclick=()=>{
+ stop();buttons.forEach(el=>el.setAttribute('aria-pressed',String(el===b)));
+ const sources=[i===4?'rc_tower.mp4':i===6?'rt_repeat.mp4':'rc_upv.mp4',i===5?'cells_detail.mp4':i?'cells.mp4':'cells_corner.mp4'];
+ videos[0].closest('article').querySelector('b').textContent=i===4?'办公塔拆除 · AfE':i===6?'2D 实玩 · Rubble Trouble':'全尺寸结构试验 · UPV';
+ videos.forEach((v,k)=>{
+   if(v.getAttribute('src')!==sources[k]) v.src=sources[k];
+   v.currentTime=cuts[i][k];
+   v.defaultPlaybackRate=v.playbackRate=Number(speed.value);
+ });
+ document.querySelector('#caption').textContent=cuts[i][2];
+});
+buttons[2].click();
+</script></html>
