@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="zh-Hans" data-arena="avenue">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>南街 · 办公楼破坏对照</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;overflow:hidden;background:#1a2226;color:#fff;font:14px "Microsoft Yahei UI","Microsoft Yahei",sans-serif}
+canvas{display:block;touch-action:none}
+.test main,.test #boot,.replay .cut,.compare .nocmp,body:not(.compare) .cmp,body:not(.replay) .movie,[hidden]{display:none!important}
+main{position:fixed;inset:0;pointer-events:none;user-select:none}
+#boot,#busy{position:fixed;inset:0;display:grid;place-items:center;background:#182125ed;z-index:3;letter-spacing:2px}
+#busy{background:#18212580}
+header,footer{position:absolute;left:0;right:0;display:flex;align-items:center;padding:20px 26px;justify-content:space-between;gap:10px;z-index:1}
+header{top:0;background:linear-gradient(#0a111ab8,transparent)}
+footer{bottom:0;background:linear-gradient(transparent,#0b0e14ac);flex-direction:column;justify-content:center}
+h1{font-size:18px;letter-spacing:1px;margin:0 0 5px}small{font:12px Consolas,"Microsoft Yahei";text-shadow:0 1px 4px #000}b{color:#ffcb79}
+nav,.row{display:flex;align-items:center;justify-content:center;background:#101920ed;gap:4px;padding:5px;border-radius:9px;border:1px solid #ffffff30;box-shadow:0 4px 24px #0002;pointer-events:auto}
+button,select,label{font:inherit;border:none;background:transparent;color:#f3f6fa;border-radius:5px;padding:8px 13px;cursor:pointer;white-space:nowrap}
+label{display:flex;align-items:center;gap:5px}button:hover,select:hover,label:hover{background:#ffffff22}button.selected{background:#ffc367;color:#161c25;font-weight:bold}
+option{background:#162431}input{accent-color:#ffc367;cursor:pointer}#time{width:32vw}
+.cmp{position:absolute;top:47%;padding:6px 10px;background:#11202bd4;border-radius:5px;font-size:13px}
+#left{left:16px;pointer-events:auto;padding:0 2px}#right{right:16px}
+#handle{pointer-events:auto;cursor:ew-resize;touch-action:none;top:0;bottom:0;left:50%;width:28px;transform:translateX(-50%);display:grid;place-items:center;background:linear-gradient(90deg,transparent 46%,#ffda99 46%,#ffda99 54%,transparent 54%)}
+#handle span{display:grid;place-items:center;min-width:34px;height:34px;border-radius:50%;color:#182029;background:#ffc367;font-size:20px}
+#stamp{width:62px;text-align:center;font:14px Consolas}
+@media(max-width:950px){body{font-size:12px}header{flex-direction:column;align-items:center;padding:10px 2px}h1{display:none}button,select,label{padding:6px 7px}nav,.row{flex-wrap:wrap}footer{padding:8px}#time{width:24vw}}
+</style>
+<body><div id="boot">正在载入南街办公楼</div>
+<main>
+<div class="cmp" id="handle"><span>↔</span></div><div class="cmp" id="left"><select id="base" aria-label="左侧对照方案"></select></div><div class="cmp" id="right"></div>
+<header>
+<div><h1><b>南街</b>　办公楼破坏对照</h1><small id="stat"></small></div>
+<nav>
+<button data-mode="member">原构件</button><button data-mode="local">局部 10 cm</button><button data-mode="coarse">10 cm 细化</button>
+<button data-mode="fine">局部 5 cm</button><button data-mode="detail">5 cm 细化</button><button data-mode="grid">整楼 10 cm</button>
+<button data-mode="replay">整楼倒塌回放</button>
+</nav></header>
+<footer>
+<small class="cut">双击楼体追加破口　·　拖动旋转　·　滚轮缩放　·　局部试验只改表面，不触发承重结算</small>
+<small class="movie">同一段 Ammo 实算轨迹　·　与破口试验分开　·　拖动旋转，滚轮缩放</small>
+<div class="row cut">
+<label><input type="checkbox" checked id="wipe">划线对比</label>
+<button id="reset">恢复完整</button><button id="three">标准三击</button>
+<button data-view="close">近看</button><button data-view="angle">侧看</button><button data-view="full">全楼</button>
+</div>
+<div class="row movie">
+<button id="play">暂停</button><button data-step="-1">上一帧</button><input id="time" type="range" min="0" max="179" value="0"><button data-step="1">下一帧</button>
+<span id="stamp"></span><select id="slow"><option value="1">原速</option><option value=".5">半速</option><option value=".25">¼ 速</option></select>
+<button data-view="full">复位</button>
+</div>
+</footer><div id="busy" hidden>正在体素化整栋楼</div>
+</main>
+<!--OFFICE--></body></html>

@@ -1,0 +1,29 @@
+config_version=5
+
+[application]
+
+config/name="South Street Benchmark"
+run/main_scene="res://benchmark.tscn"
+config/features=PackedStringArray("4.6", "GL Compatibility")
+
+[display]
+
+window/size/viewport_width=1600
+window/size/viewport_height=900
+window/size/resizable=false
+window/vsync/vsync_mode=0
+
+[physics]
+
+common/physics_ticks_per_second=90
+3d/default_gravity=9.81
+3d/physics_engine="Jolt Physics"
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+lights_and_shadows/directional_shadow/size=2048
+anti_aliasing/quality/msaa_3d=0
+anti_aliasing/quality/screen_space_aa=0
+anti_aliasing/quality/use_taa=false
