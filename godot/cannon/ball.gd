@@ -136,7 +136,10 @@ func step(tool: Node,dt: float) -> bool:
 				# next support to the player, even at maximum charge.
 				if tower.village:
 					radius *= .38 if cuts==0 else .215
-				if tower.arcade_ball and not loose:
+				if tower.contract_front and not loose:
+					radius *= .66 if full else .42
+					pierce = false
+				elif tower.arcade_ball and not loose:
 					# Radius is local to the surface. Do not carry a large
 					# cladding hole through the load path behind it.
 					hit.core_scale = .67 if hit.part.role==2 else .89

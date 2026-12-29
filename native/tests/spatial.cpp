@@ -3,16 +3,6 @@
 #include <cstdio>
 using office_solver::Spatial;
 int main(){
-    CrushPair pinch({3,24,0});
-    pinch.sample({0,1,0},{0,-4,0},{0,2,0},2);
-    assert(pinch.resolve(.025f).y==24); // free impact
-    pinch.sample({0,-1,0},{0,-4,0},{0,-10,0},3);
-    V released=pinch.resolve(.025f);
-    assert(std::abs(released.y-2.3f)<1.e-5f && released.x==3);
-    CrushPair open({3,24,0});
-    open.sample({0,1,0},{0,4,0},{},2);
-    open.sample({0,-1,0},{0,4,0},{0,10,0},3);
-    assert(open.resolve(.025f).y==24);
     Spatial solver;
     V packet[27]{{1.f/90,0,0}},*a=packet+1,*b=a+13;
     for(auto q:{a,b}){

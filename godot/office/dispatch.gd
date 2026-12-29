@@ -85,7 +85,7 @@ func select_stage(index: int) -> void:
 	canvas.hide()
 	show()
 	stages.show()
-	stages.select(index)
+	stages.show_orders(index)
 
 func contracts() -> void:
 	open(false,firm.current())
@@ -122,7 +122,7 @@ func _click(id: String) -> void:
 		"start": game.start_contract()
 		"practice": game.start_practice(Firm.VILLAGE if _village_shop() else selected)
 		"lab": game.start_lab()
-		"stages": select_stage(Firm.VILLAGE if _village_shop() else selected)
+		"stages": select_stage(stages.selected)
 		"batch":
 			if firm.next_batch(): open(false,0,"新委托已到，资金和设备全部保留")
 
@@ -140,11 +140,11 @@ func _layout() -> void:
 	var y := roundf((canvas.size.y-900.)*.5)
 	_left = Vector2(40,y+152)
 	_right = Vector2(w-(600 if shop else 488),y+122)
-	_place("jobs",Rect2(312,0,146,78),"工程委托")
+	_place("jobs",Rect2(312,0,146,78),"专项合同")
 	_place("fleet",Rect2(458,0,146,78),"设备中心")
 	_place("practice",Rect2(40,canvas.size.y-76,154,48),"自由练习")
 	_place("lab",Rect2(206,canvas.size.y-76,122,48),"试验场")
-	_place("stages",Rect2(340,canvas.size.y-76,148,48),"关卡挑战")
+	_place("stages",Rect2(340,canvas.size.y-76,148,48),"返回主线" if stages.campaign else "自由挑战")
 	for i in (Firm.EQUIPMENT.size() if shop else Firm.JOBS.size()):
 		_place("row%d"%i,Rect2(_left+Vector2(0,66+i*112),Vector2(385,106)),Firm.EQUIPMENT[i] if shop else Firm.JOBS[i].title)
 	_main = ""
@@ -280,7 +280,7 @@ func _draw_list() -> void:
 		var q: Vector2 = buttons[id].position
 		var active := i==selected
 		var owned: bool = firm.levels[Firm.TOOLS[i]]>0
-		var locked := not firm.unlocked(i)
+		var locked := not firm.equipment_available(i) if shop else not firm.unlocked(i)
 		var fg := INK if active else (MUTED if locked else LIGHT)
 		_box(q,385,106,GOLD if active else (Color("#3d4a45") if _hover==id else SOFT))
 		if shop:
@@ -302,7 +302,7 @@ func _draw_list() -> void:
 	_plate(p,385,106,PANEL)
 	var title := "施工准备" if firm.signed_job>=0 else "公司进度"
 	_txt(p+Vector2(23,38),title,18,GOLD)
-	var note := "完成首单后开放切割钻和钢球炮车"
+	var note := "完成首单后开放切割钻和钢球炮车" if not firm.equipment_available(1) else "主线与专项合同共用设备和资金"
 	if firm.signed_job>=0: note = "已接单    %02d  %s"%[firm.signed_job+1,Firm.JOBS[firm.signed_job].title]
 	elif firm.count_done()==Firm.JOBS.size(): note = "本批验收完毕，下一批工期更紧" if firm.batch<5 else "本批验收完毕，现可承接下一批"
 	elif selected==Firm.VILLAGE: note = "按 4 可直接练习，邻损不计入公司账本"
@@ -338,17 +338,19 @@ func _draw_contract() -> void:
 	else: status += "    /    已入库"
 	if firm.best[selected]>0: status = "最佳 "+_money(firm.best[selected])+"    重做只补差额"
 	_txt(p+Vector2(28,545),status,17,PRINT)
-	if selected==1:
-		var bounds: AABB = game.order.SHOP
-		var pts := PackedVector2Array()
-		for delta in [Vector3.ZERO,Vector3.RIGHT*bounds.size.x,Vector3(bounds.size.x,bounds.size.y,0),Vector3.UP*bounds.size.y]:
-			pts.append(game.cam.unproject_position(bounds.position+delta))
-		canvas.draw_colored_polygon(pts,Color(RED,.32))
-		pts.append(pts[0])
-		canvas.draw_polyline(pts,Color("#ff6752"),3,true)
-		var label := (pts[0]+pts[2])*.5
-		_box(label-Vector2(42,14),84,28,RED)
-		_txt(label+Vector2(-42,6),"保留区",16,LIGHT,1,84,CENTER)
+	if selected==1: draw_protection(canvas)
+
+func draw_protection(surface: Control) -> void:
+	var bounds: AABB = game.order.SHOP
+	var pts := PackedVector2Array()
+	for delta in [Vector3.ZERO,Vector3.RIGHT*bounds.size.x,Vector3(bounds.size.x,bounds.size.y,0),Vector3.UP*bounds.size.y]:
+		pts.append(game.cam.unproject_position(bounds.position+delta))
+	surface.draw_colored_polygon(pts,Color(RED,.32))
+	pts.append(pts[0])
+	surface.draw_polyline(pts,Color("#ff6752"),3,true)
+	var label := (pts[0]+pts[2])*.5
+	surface.draw_rect(Rect2(label-Vector2(42,14),Vector2(84,28)),RED)
+	surface.draw_string(bold,label+Vector2(-42,6),"保留区",CENTER,84,16,LIGHT)
 
 func _draw_shop() -> void:
 	var p := _right

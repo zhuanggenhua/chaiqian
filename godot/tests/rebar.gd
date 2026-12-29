@@ -91,7 +91,7 @@ func _spent(kernel: Object) -> void:
 	# fixture needs only the number and ownership of submitted segments.
 	j.rods._batch = MultiMesh.new()
 	j.rods._batch.transform_format = MultiMesh.TRANSFORM_3D
-	j.rods._batch.instance_count = 16
+	j.rods._batch.instance_count = 64
 	var edge: Edge = Edge.new()
 	edge.source = j.a
 	edge.neighbor = j.b
@@ -120,6 +120,17 @@ func _spent(kernel: Object) -> void:
 	check(j.rods.links.is_empty() and j.probe(1.)==0. and j.tower.native_steel==0,"Spent native span re-entered support graph")
 	j.rods._process(0.)
 	check(j.rods._stubs.size()==6 and j.rods._cursor==12,"Missing ruptured ends")
+	# Mixed native links and six script-generated hooks share one page.
+	# Validate the prefix and the row offset without a GPU readback.
+	var hooks := j.rods._rows.slice(0,12*12)
+	j.rods.kernel = kernel
+	for lane in 12:
+		j.rods.attach(j.a,j.b,j.p,j.q,j.ra,j.rb,Vector3.BACK,.8,lane%3)
+	j.rods._process(0.)
+	check(j.rods.native_segments==24 and j.rods._cursor==36,"Mixed steel submission count")
+	check(j.rods._rows.slice(24*12,36*12)==hooks,"Hook transforms changed after native prefix")
+	check(j.rods._rows.size()==64*12 and j.rods._rows[3]>j.ra.x,"Missing native row")
+	j.rods.links.clear()
 	j.spall(.65)
 	j.rods._process(0.)
 	check(j.rods._stubs.size()==3 and j.rods._cursor==6,"Cut end floating or surviving end removed")

@@ -8,6 +8,7 @@ const CROWN: ArrayMesh = preload("res://city/crown.res")
 const DISTRICT: ArrayMesh = preload("res://city/district.res")
 const SKYLINE: ArrayMesh = preload("res://city/skyline.res")
 const Works = preload("res://city/street_works.gd")
+const PLOT_SIZE := Vector2(44, 32)
 
 class StreetPart:
 	var batch: MultiMesh
@@ -21,6 +22,7 @@ var _low_view: bool = false
 var _perimeter: MeshInstance3D
 var _frontage: MeshInstance3D
 var _roadsigns: MeshInstance3D
+var _plot: MeshInstance3D
 @onready var _cannon: Node3D = get_node_or_null("../Cannon")
 
 func _ready() -> void:
@@ -30,12 +32,13 @@ func _ready() -> void:
 	district.set_shader_parameter("scan", PAVING)
 	_mesh("Neighbourhood", DISTRICT, district, true)
 	_mesh("Skyline", SKYLINE, district, false)
-	var plane: PlaneMesh = PlaneMesh.new()
-	plane.size = Vector2(1600, 1600)
 	var road: ShaderMaterial = ShaderMaterial.new()
 	road.shader = preload("res://city/ground.gdshader")
 	road.set_shader_parameter("scan", PAVING)
-	_mesh("Ground", plane, road, false)
+	_mesh("Ground", _surroundings(), road, false)
+	var plane := PlaneMesh.new()
+	plane.size = PLOT_SIZE
+	_plot = _mesh("WorkPlot", plane, road, false)
 	_verges()
 	var works: Works = Works.new()
 	var finish: ShaderMaterial = ShaderMaterial.new()
@@ -47,6 +50,31 @@ func _ready() -> void:
 	if _cannon:
 		_cannon.visibility_changed.connect(_open_access)
 	_open_access()
+
+# Give the work plot and its replacement slab identical edges and a single
+# owner. The eight outer rectangles share vertices, including at the corners.
+func _surroundings() -> ArrayMesh:
+	var half_size := PLOT_SIZE * 0.5
+	var xs := [-800.0, -half_size.x, half_size.x, 800.0]
+	var zs := [-800.0, -half_size.y, half_size.y, 800.0]
+	var points := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var indices := PackedInt32Array()
+	for z: int in 4:
+		for x: int in 4:
+			points.append(Vector3(xs[x], 0.0, zs[z]))
+			normals.append(Vector3.UP)
+			if x == 3 or z == 3 or (x == 1 and z == 1): continue
+			var i := z * 4 + x
+			indices.append_array(PackedInt32Array([i, i+1, i+5, i, i+5, i+4]))
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = points
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var ground := ArrayMesh.new()
+	ground.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return ground
 
 var _campus := 0
 var _yards: Array[Rect2] = []
@@ -66,6 +94,13 @@ func set_campus(layout: int,pitch: float,side: float) -> void:
 	_process(0.)
 
 var _village := false
+var _renewed := false
+
+func set_renewed(on: bool) -> void:
+	_renewed = on
+	_plot.visible = not on
+	_last_eye = Vector3.INF
+	_process(0.)
 
 func set_village(enabled: bool) -> void:
 	if _village==enabled: return
@@ -191,9 +226,9 @@ func _process(_delta: float) -> void:
 	var distance_xz: float = maxf(axis.length(), 1.0)
 	# At grade the fences can cross the line of sight to the ground floor.
 	# Keep the camera free to move within the parcel, including after a fall.
-	_perimeter.visible = not _village and not _campus and not Works.blocks_perimeter(eye)
+	_perimeter.visible = not _renewed and not _village and not _campus and not Works.blocks_perimeter(eye)
 	_open_access()
-	_roadsigns.visible = not _campus and not _village and (absf(eye.x) < 31.0 or eye.y > maxf(10.0, (absf(eye.x) - 13.0) * .54))
+	_roadsigns.visible = not _renewed and not _campus and not _village and (absf(eye.x) < 31.0 or eye.y > maxf(10.0, (absf(eye.x) - 13.0) * .54))
 	var low: bool = distance_xz > 46.0 and eye.y * 50.0 < 15.0 * distance_xz
 	if not low and not _low_view and not _plots_changed:
 		return

@@ -2,6 +2,12 @@
 #include "gdextension_interface.h"
 #include "kernel.hpp"
 #include "voxel_surface.hpp"
+#include "bearing_policy.hpp"
+#include "jolt_contact_view.hpp"
+#include "ground_contact.hpp"
+#include "bridge_stream.hpp"
+#include <atomic>
+#include <cstdio>
 
 namespace {
 #define API(X) GDExtensionInterface##X X
@@ -42,6 +48,8 @@ struct alignas(8) VariantBuf { unsigned char data[32]; };
 
 #include "impact_response.hpp"
 #include "draw_stream.hpp"
+office::ContactViewV1 resolve_contact_view();
+void contact_stats(V *p);
 void sync_fits(Kernel &kernel,V *p,int n);
 void process(void *object, void *value) {
     VariantBuf count;
@@ -53,6 +61,11 @@ void process(void *object, void *value) {
             auto a = GetVariantGetInternalPtrFunc(array_type)(value);
             auto data = static_cast<V*>(PackedVector3ArrayOperatorIndex(a,0));
             if(data && data->x==-33)stream::active(*static_cast<Kernel*>(object),data,int(n));
+            else if(data && data->x==-66 && n==3)contact_stats(data);
+            else if(data && data->x==-67)office::ground::solve(data,int(n));
+            else if(data && data->x==-68)office::ground::candidates(data,int(n));
+            else if(data && data->x==-69)office::bridge::solve(*static_cast<Kernel*>(object),data,int(n));
+            else if(data && data->x==-70)office::bridge::caps(*static_cast<Kernel*>(object),data,int(n));
             else if(data && data->x==-55)sync_fits(*static_cast<Kernel*>(object),data,int(n));
             else if(data && data->x==-51)stream::release(data,int(n));
             else if(data && data->x==-49){
@@ -64,9 +77,28 @@ void process(void *object, void *value) {
                     if(data->y<0)tiles.erase(id);
                     else tiles[id]=int(data->z)+i-1;
                 }
-            }else if(data && (data->x==-32||data->x==-50) && n==1){
+            }else if(data && data->x==-65 && n==2){
+                const auto [lower,upper,approach]=data[1];
+                *data={65,office::bearing_shock_scale(lower,upper,approach,data->y,data->z),0};
+            }else if(data && data->x==-63){
                 auto &k=*static_cast<Kernel*>(object);
-                auto &hits=data->x==-32?k.rubble_hits:k.deck_hits;
+                if(n==1 && !data->y){
+                    // Negotiate the optional stream without assuming the
+                    // extension shipped with an older export understands it.
+                    *data={63,1,0};
+                }else if(n==3){
+                    auto id=stream::key(data[1]);
+                    if(id && data->y>0)k.bed_targets[id]={data[2],data->z>0};
+                    else if(id && data->y<0){
+                        auto it=k.bed_targets.find(id);
+                        if(it!=k.bed_targets.end() && stream::key(it->second.birth)==stream::key(data[2]))
+                            k.bed_targets.erase(it);
+                    }
+                }
+            }else if(data && (data->x==-32||data->x==-50||data->x==-64) && n==1){
+                auto &k=*static_cast<Kernel*>(object);
+                auto &hits=data->x==-32?k.rubble_hits:data->x==-64?k.bed_hits:k.deck_hits;
+                if(data->x==-32)k.reciprocal_hits.clear();
                 int64_t size=int64_t(hits.size());
                 VariantBuf length,ret;
                 GetVariantFromTypeConstructor(GDEXTENSION_VARIANT_TYPE_INT)(&length,&size);
@@ -185,6 +217,13 @@ void mesh_ptrcall(void*,void*,const void *const *args,void *result) {
 void *refit_name{},*static_refit_name{},*space_name{},*body_name{},*center_name{},*server{};
 GDExtensionObjectPtr physics_server{};
 GDExtensionMethodBindPtr set_transform{},set_space{};
+using NativeRefit=bool (*)(uint64_t,const void*,const void*,int);
+NativeRefit resolve_native_refit();
+NativeRefit native_refit{};
+bool batch_rows(const void *rid,const V &center,const V *rows){
+    static_assert(sizeof(V)==3*sizeof(float));
+    return native_refit && rows->x>=2 && native_refit(*static_cast<const uint64_t*>(rid),&center,rows+1,int(rows->x));
+}
 void submit_rows(const void *rid,const V &center,const V *rows){
     for(int k=0;k<int(rows->x);k++){
         const V *r=rows+1+5*k;
@@ -230,6 +269,7 @@ int64_t refit_body(Kernel &kernel,const void *rid,const V &center,void *packet,c
         rows=static_cast<V*>(PackedVector3ArrayOperatorIndex(array,0));
     }
     if(!moving)kernel.refit(rows,int(n));
+    if(batch_rows(rid,center,rows))return int64_t(rows->x)+(requested<<32);
     // JoltShapedObject3D::commit_shapes() rebuilds the compound for
     // EVERY changed slot of a registered body. Only a stationary tile
     // with a sizeable edit may be staged. Never drop a moving body's
@@ -333,12 +373,14 @@ void init(void*,GDExtensionInitializationLevel level) {
     mi.name=&static_refit_name;mi.argument_count=4;mi.method_userdata=&static_refit_name;
     ClassdbRegisterExtensionClassMethod(library,&klass,&mi);
     contact_init();
+    native_refit=resolve_native_refit();
     stream::init();
     driven::init();
     fit_rid.load("CollisionObject3D","get_rid",2944877500LL);
 }
 void stop(void*,GDExtensionInitializationLevel level) {
     if(level!=GDEXTENSION_INITIALIZATION_SCENE) return;
+    contact_view.report();
     ClassdbUnregisterExtensionClass(library,&klass);
     for(auto name:{&static_refit_name,&space_name})
         VariantGetPtrDestructor(GDEXTENSION_VARIANT_TYPE_STRING_NAME)(name);
@@ -387,5 +429,46 @@ extern "C" EXPORT GDExtensionBool office_init(GDExtensionInterfaceGetProcAddress
     initialization->initialize=init;
     initialization->deinitialize=stop;
     return true;
+}
+
+// Load only the known export of the running executable. Stock templates
+// and unsupported platforms continue to use PhysicsDirectBodyState3D.
+#if defined(_WIN64)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+namespace {
+NativeRefit resolve_native_refit(){
+#if defined(_WIN64)
+    const auto *env=std::getenv("CQ_BATCH_SHAPES");
+    if(env && !std::strcmp(env,"0"))return nullptr;
+    if(const auto image=GetModuleHandleW(nullptr)){
+        const auto address=GetProcAddress(image,"cq_jolt_refit_v1");
+        NativeRefit reader{};
+        static_assert(sizeof(reader)==sizeof(address));
+        std::memcpy(&reader,&address,sizeof(reader));
+        return reader;
+    }
+#endif
+    return nullptr;
+}
+office::ContactViewV1 resolve_contact_view(){
+#if defined(_WIN64)
+    const auto image=GetModuleHandleW(nullptr);
+    if(image){
+        const auto address=GetProcAddress(image,"cq_jolt_contact_view_v1");
+        office::ContactViewV1 reader{};
+        static_assert(sizeof(reader)==sizeof(address));
+        std::memcpy(&reader,&address,sizeof(reader));
+        return reader;
+    }
+#endif
+    return nullptr;
+}
 }
 

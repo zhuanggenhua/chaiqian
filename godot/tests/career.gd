@@ -170,6 +170,7 @@ func _run() -> void:
 	await wait_receipt()
 	await wait_for(.85)
 	await take("15-invoice")
+	print("COMPANY_CANNON shots=",gun.shots," m3=",game.tower.projectile_volume," net=",job.cash," state=",job.state)
 	if showcase: await wait_for(1.8)
 	check(job.state=="won" and job.reward==800 and firm.count_done()==3 and firm.signed_job==-1,"All three tenders paid")
 	if not failed:
@@ -215,6 +216,45 @@ func assist_route(which: String) -> void:
 		hud_click("cannon")
 		check(job.tool==2 and gun.deployed,"Return to the existing cannon")
 
+func wait_for_claims() -> void:
+	# A fragment can still be airborne after the input sequence has ended.
+	# Observe the real ledger, without forcing a result or dropping a claim.
+	if job.state!="active" or not job.settling: return
+	var start: float = t
+	var start_fine: int = job.fine
+	for step in 160:
+		if not job.settling or job.state!="active": break
+		await wait_for(.25)
+	print("LATE_CLAIMS stage=",job.stage+1," seconds=",t-start," fine_before=",start_fine," final=",job.fine," state=",job.state)
+	check(not job.settling,"Neighbour inspection did not complete")
+
+func _finish_remnant() -> bool:
+	# A bank shot can remove just one wing. When the dust clears, aim at
+	# a visible surviving unit instead of firing through an empty bay.
+	var fixed = game.tower.fixed
+	if not fixed or job.stock[0]==0 or job.time<1.: return false
+	var candidates: Array[Vector3] = []
+	for unit in fixed.units:
+		if unit.retired or not unit.live: continue
+		candidates.append(unit.motion*unit.center)
+	candidates.sort_custom(func(a: Vector3,b: Vector3): return a.y<b.y)
+	for at: Vector3 in candidates:
+		var p := surface_near(job,game.cam.unproject_position(at))
+		if not p.is_finite(): continue
+		var hit: Dictionary = job.pick(p)
+		if not hit.has("part") or hit.at.y>at.y+3.: continue
+		var before: int = job.expenses
+		hud_click("blast")
+		# Reuse the normal click-and-ignite input pair. Waiting after
+		# placement can let a late impact destroy the selected surface.
+		await ignite_at(p)
+		check(job.expenses==before+job.charges.CHARGE,"Charge for the remnant once")
+		print("REMAINING_SITE point=",hit.at," stock=",job.stock," expense=",job.expenses)
+		await wait_for(.65)
+		if job.tool!=2 and job.state=="active" and not job.settling: hud_click("cannon")
+		return true
+	return false
+
 func run_route(which: String) -> void:
 	var plan := [[-1.64,2.16],[1.66,2.08],[-5.17,2.1],[4.2,1.68],[-4.8,1.64],[4.3,2.2],[-4.4,3.1],[3.42,3.2],[-2.7,3.],[2.,3.]]
 	if job.stage>=3:
@@ -225,6 +265,10 @@ func run_route(which: String) -> void:
 			# The low-claims challenge needs an intact neighbour on one
 			# side. Reuse the partial-clear route, not the full-clear one.
 			"middle","clean": plan = [[0.,2.3],[-3.7,2.3]]
+			"east": plan = [[0.,2.3],[3.7,2.3]]
+			"offset": plan = [[-1.62,-.75],[1.66,2.08]]
+		if job.career and which in ["guard","clean"]:
+			plan.push_front([3.1 if which=="guard" else -3.1,12.4])
 	else:
 		if which=="waste": plan.fill([0.,13.2])
 		if which=="side": plan = [[4.6,2.3],[1.7,2.2],[4.5,5.5],[-4.,1.7],[-1.5,2.2],[0.,2.3]]+plan.slice(6)
@@ -241,7 +285,7 @@ func run_route(which: String) -> void:
 		# In career mode avoid firing through an already empty facade.
 		# Aim at the visible remnant using the existing camera controls.
 		if job.career and game.tower.releases>=2 and i>=3:
-			if job.cash>=job.JOBS[job.job].goal: break
+			if job.cash>=job.JOBS[job.job].goal and job._enough_removed(): break
 			var left = game.tower.fixed.units
 			var u = left[(i-3)%left.size()]
 			var pt: Vector3 = u.center
@@ -266,7 +310,7 @@ func run_route(which: String) -> void:
 		await take(which+"-06-hit"+str(i))
 		await wait_for(.56)
 		if i==1: check(game.tower.fixed!=null and game.tower.fixed.hi>0,"Two shots cannot level the village")
-		if job.career and game.tower.releases>=2 and game.tower.falling():
+		if job.career and job.stage<0 and game.tower.releases>=2 and game.tower.falling():
 			for step in 60:
 				if not can_shoot() or not game.tower.falling(): break
 				await wait_for(.1)
@@ -283,8 +327,9 @@ func run_route(which: String) -> void:
 		if job.state!="active": break
 		# Residual claims can put a two-bank run below the net goal.
 		# Spend remaining ammunition via the normal controls if still short.
-		if which in ["bank","clean","guard"] and i in [16,37,58,79] and can_shoot() and job.cash<job.JOBS[job.job].goal:
+		if which in ["bank","clean","guard","east","offset"] and i in [16,37,58,79] and can_shoot() and (job.cash<job.JOBS[job.job].goal or (job.career and not job._enough_removed())):
 			if gun.balls.is_empty() and not game.tower.falling() and not game.tower.impacts_pending():
+				if job.stage in [4,5] and job._challenge().is_empty() and await _finish_remnant(): continue
 				await shoot(-2.1 if gun.shots%2==0 else 2.1,4.4+gun.shots,which+"-finish")
 		if i%8==0:
 			var high := 0.
@@ -297,11 +342,15 @@ func run_route(which: String) -> void:
 					if body.wall_asleep if compact else body.sleeping: continue
 					var speed: float = (body.wall_velocity if compact else body.linear_velocity).length()
 					kinetic = maxf(kinetic,speed)
+					if speed>body.FRAGMENT_SPEED+1. or (i>=40 and body.position.y>1.5 and not body.contact):
+						print("FLIGHT_RISK pool=","pile" if rubble else "debris"," id=",body.get_instance_id(),
+							" at=",body.position," velocity=",body.wall_velocity if compact else body.linear_velocity)
 					if body.position.y>1.5:
 						high = maxf(high,speed)
 						if not body.contact: flying += 1
 			print("INSPECT t=%.2f quiet=%.2f active=%d balls=%d max=%.2f high=%.2f airborne=%d fine=%d"%[t,job.quiet,game.tower.pile.pool.size(),gun.balls.size(),kinetic,high,flying,job.fine])
 		await wait_for(.125)
+	await wait_for_claims()
 	await wait_for(.6)
 	await take(which+"-10-invoice")
 	var tw = game.tower

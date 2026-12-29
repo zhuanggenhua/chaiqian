@@ -2,11 +2,16 @@ extends Node3D
 const Tower = preload("res://office/tower.gd")
 const Street = preload("res://village/street.gd")
 const Trial = preload("res://tests/trial.gd")
-var order := preload("res://office/work_order.gd").new()
-var contract_hud := preload("res://hud/contract_hud.gd").new()
+const WorkOrder = preload("res://office/work_order.gd")
+const ContractHud = preload("res://hud/contract_hud.gd")
+const Dispatch = preload("res://office/dispatch.gd")
+var order: WorkOrder
+var contract_hud: ContractHud
 var firm := preload("res://office/firm.gd").new()
-var desk := preload("res://office/dispatch.gd").new()
-var lab_button := Button.new()
+const Visit = preload("res://renewal/visit.gd")
+var renewal: Visit
+var desk: Dispatch
+var lab_button: Button
 const RADII := [1.48,4.6,8.1]
 const AIM := Vector3(0,27.,0)
 @onready var tower: Tower = $Office
@@ -81,6 +86,26 @@ func _stop_pacing() -> void:
 	get_tree().process_frame.disconnect(_pace_submission)
 
 func _ready() -> void:
+	# Release templates disable arbitrary --script paths. Exercise the same
+	# PCK and native listener with the three bundled headless fixtures.
+	if DisplayServer.get_name()=="headless" and get_tree().get_script()==null:
+		var fixture := OS.get_environment("CQ_BED_SUITE")
+		if fixture in ["office_jolt","bed_live","bed_replay"]:
+			var tree := get_tree()
+			tree.set_script(load("res://tests/"+fixture+".gd"))
+			queue_free()
+			if not tree.has_method("_run"):
+				push_error("Cannot start bundled physics fixture")
+				tree.quit(1)
+			else:
+				tree.call_deferred("_run")
+			return
+	renewal = Visit.new()
+	order = WorkOrder.new()
+	contract_hud = ContractHud.new()
+	desk = Dispatch.new()
+	lab_button = Button.new()
+	_held_input = ImpactInput.new()
 	if Engine.max_fps>0 and DisplayServer.get_name()!="headless" and DisplayServer.window_get_vsync_mode()==DisplayServer.VSYNC_DISABLED and not OS.has_feature("movie") and not "--fixed-fps" in OS.get_cmdline_args():
 		_pace_hz = Engine.max_fps
 		Engine.max_fps = 0
@@ -96,10 +121,14 @@ func _ready() -> void:
 	$Sites.add_child(order)
 	order.setup(self,contract_hud)
 	var args := OS.get_cmdline_user_args()
-	var test := "--stages-test" in args or "--village-test" in args or "--career-test" in args or "--exercise" in args or "--gun-test" in args or get_tree().get_script()!=null
-	firm.open("" if test else firm.SAVE)
+	var test := "--playthrough" in args or "--stages-test" in args or "--village-test" in args or "--career-test" in args or "--exercise" in args or "--gun-test" in args or get_tree().get_script()!=null
+	firm.open("" if test or "--commissions-test" in args else firm.SAVE)
 	add_child(desk)
 	desk.setup(self)
+	add_child(renewal)
+	renewal.setup(self)
+	if "--arcade" in args or "--playthrough" in args or "--stages-test" in args:
+		desk.stages.free_select()
 	hud.add_child(lab_button)
 	lab_button.position = Vector2(26,254)
 	lab_button.size = Vector2(139,39)
@@ -124,8 +153,12 @@ func _ready() -> void:
 		elif "--cannon" in args or "--gun-test" in args: start_practice(2)
 		elif "--practice" in args or "--exercise" in args: start_practice(0)
 		elif "--company" in args: open_office(false,true)
-		else: open_stages(3,true)
-	if "--stages-test" in args:
+		else: open_stages(desk.stages.selected,true)
+	if "--commissions-test" in args:
+		add_child(preload("res://tests/commissions.gd").new())
+	elif "--playthrough" in args:
+		add_child(preload("res://tests/playthrough.gd").new())
+	elif "--stages-test" in args:
 		add_child(preload("res://tests/stages.gd").new())
 	elif "--village-test" in args:
 		add_child(preload("res://tests/village.gd").new())
@@ -143,12 +176,18 @@ func open_stages(index: int,initial := false) -> void:
 	hud.hide()
 	marks.hide()
 	lab_button.hide()
-	if not initial: _reset(index>=3,index if index>=6 else -1)
+	if not initial: reset_stage(index)
 	desk.select_stage(index)
 
+func reset_stage(index: int) -> void:
+	site(mini(index,3),index,true)
+
 func start_stage(index: int) -> void:
+	if renewal.visiting(): return
+	if index<0 or index>=desk.stages.rows.size(): return
+	if desk.stages.campaign and (desk.stages.shopping or not firm.available(index)): return
 	desk.hide()
-	order.begin(mini(index,3),false,index)
+	order.begin(mini(index,3),desk.stages.campaign,index)
 
 func open_office(upgrade := false,initial := false) -> void:
 	order.leave()
@@ -160,7 +199,9 @@ func open_office(upgrade := false,initial := false) -> void:
 	desk.open(upgrade,order.job if upgrade else firm.current())
 
 func view_site(index: int,shop: bool,stage := -1) -> void:
+	renewal.close()
 	site(index,stage)
+	renewal.prepare_site(stage if desk.stages.campaign else -1)
 	if stage>=6:
 		tower.plan.camera(self,true)
 		return
@@ -222,7 +263,7 @@ class ImpactInput extends Node:
 			pending.append(event.duplicate() as InputEvent)
 			get_viewport().set_input_as_handled()
 
-var _held_input := ImpactInput.new()
+var _held_input: ImpactInput
 
 # Pause whole physics ticks on impact. Scaling a fraction of a render
 # frame used to change the contact solver and the release order.
@@ -342,6 +383,13 @@ func _prime_draws() -> void:
 		var instance := MeshInstance3D.new()
 		instance.mesh = geo
 		stub.add_child(instance)
+	if tower.rigid_skin:
+		# Warm the rigid handoff on the same chipped UV2 and cut layouts.
+		var rigid := MeshInstance3D.new()
+		rigid.mesh = section
+		for i in section.get_surface_count():
+			rigid.set_surface_override_material(i,tower.rigid_cut if section.surface_get_name(i)=="cut" else tower.rigid_skin)
+		stub.add_child(rigid)
 	fx.prime_draws(stub)
 	if tower.rods: tower.rods.prime_draws(stub)
 	await RenderingServer.frame_post_draw
@@ -353,6 +401,7 @@ func _bind_tower() -> void:
 	tower.completed.connect(_completed.bind(tower))
 
 func _contact(at: Vector3,n: Vector3,energy: float) -> void:
+	if order and order.active and energy>.4: renewal.hazard(at,energy*1.3)
 	fx.crush(at,n,energy)
 	if energy>.64 and tower.releases>0 and at.y<4.5:
 		jolt(energy*.97,.067,at)
@@ -414,11 +463,13 @@ func _view() -> void:
 		cam.rotate_object_local(Vector3.UP,size*(sin(_phase*79.)*.008-_lean.x*.004))
 		cam.rotate_object_local(Vector3.BACK,size*sin(_phase*53.)*.005)
 
-func site(index: int,stage := -1) -> void:
+func site(index: int,stage := -1,rebuild := false) -> void:
 	var layout := stage if stage>=6 else -1
 	var flags := OS.get_cmdline_user_args()
-	var individual := "--office-cells" in flags or (stage==0 and "--grouped-office" not in flags)
-	if block or tower.village!=(index==3) or tower.site_id!=layout or tower.individual_bays!=individual:
+	var individual := "--office-cells" in flags or (stage==0 and not desk.stages.campaign and "--grouped-office" not in flags)
+	if stage==0 and not desk.stages.campaign and individual and "--stock-office" not in flags:
+		layout = Tower.TRANSFER_OFFICE
+	if rebuild or block or tower.village!=(index==3) or tower.site_id!=layout or tower.individual_bays!=individual:
 		_reset(index==3,layout,false,individual)
 
 func _reset(village := false, layout := -1, campus := false, individual := false) -> void:
@@ -616,14 +667,20 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 func _unhandled_input(event: InputEvent) -> void:
+	if renewal.handle(event): return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode in [KEY_B,KEY_N] and (desk.visible or not order.active):
 		start_block(event.keycode==KEY_N)
 		return
 	if desk.visible:
 		if event is InputEventKey and event.pressed and not event.echo:
 			if desk.stages.visible:
+				if desk.stages.shopping:
+					if event.keycode==KEY_ESCAPE: desk.stages.toggle_shop()
+					elif event.keycode in [KEY_UP,KEY_DOWN]: desk.stages.choose(posmod(desk.stages.product+(1 if event.keycode==KEY_DOWN else -1),desk.stages.goods.size()))
+					return
+				if event.keycode==KEY_ESCAPE and not desk.stages.campaign: desk.stages.change_mode()
 				if event.keycode>=KEY_1 and event.keycode<=KEY_8: desk.stages.select(event.keycode-KEY_1)
-				elif event.keycode in [KEY_SPACE,KEY_ENTER]: start_stage(desk.stages.selected)
+				elif event.keycode in [KEY_SPACE,KEY_ENTER]: desk.stages.confirm()
 				elif event.keycode in [KEY_UP,KEY_DOWN]: desk.stages.select(posmod(desk.stages.selected+(1 if event.keycode==KEY_DOWN else -1),desk.stages.rows.size()))
 				elif event.keycode==KEY_L: start_lab()
 				return
@@ -633,7 +690,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				KEY_4: start_practice(3)
 				KEY_ESCAPE:
 					if desk.shop: desk.contracts()
-					else: desk.select_stage(desk.selected)
+					else: desk.select_stage(desk.stages.selected)
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode==KEY_ESCAPE:
@@ -647,7 +704,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			if order.state=="active" and event.keycode in [KEY_SPACE,KEY_ENTER] and (tower.plan or order.tool==0):
 				order.command("trial" if tower.plan and tower.plan.editing else "ignite")
 				return
-			if event.keycode==KEY_SPACE and order.state!="active":
+			if event.keycode in [KEY_SPACE,KEY_ENTER] and order.state!="active":
 				order.command("next" if order.state=="won" else "reset")
 				return
 			var commands := {KEY_1:"blast",KEY_2:"drill",KEY_3:"cannon",KEY_C:"move",KEY_SPACE:"deploy",KEY_V:"camera",KEY_R:"reset",KEY_T:"slow",KEY_F:"frame",KEY_L:"lab",KEY_PAGEUP:"prevjob",KEY_PAGEDOWN:"nextjob"}
@@ -655,7 +712,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			if event.keycode==KEY_D and not order.career and order.stage<0:
 				order.command("lab")
 				preset()
-			if event.keycode==KEY_ENTER and order.state=="won": order.command("next")
 			return
 		if event.keycode==KEY_L:
 			_return_to_jobs()
@@ -800,6 +856,12 @@ func _track_site(dt: float) -> void:
 	var heap := tower.pile_moment/maxf(.001,tower.pile_mass)
 	var focus := middle.lerp(heap,fall*fall)
 	focus.y = maxf(3.1,top*.385)
+	var range_to_site := lerpf(57.,43.,fall)
+	if tower.balance_site:
+		# Keep both the pivot and the roof in the shot until the wing
+		# comes down. Reserve depth for the nearer edge of the slab.
+		focus.y = maxf(3.1,top*.48)
+		range_to_site = maxf(range_to_site,13.+(.54*top+1.)/tan(deg_to_rad(DEFAULT_FOV*.5)))
 	# Track surviving storeys in material coordinates while the crown
 	# rotates past the base. After landing, open back up to the heap.
 	var inspection := smoothstep(10.,25.,top) if _site_zoom else 0.
@@ -808,7 +870,7 @@ func _track_site(dt: float) -> void:
 	aim = aim.lerp(focus,a)
 	pitch = lerpf(pitch,.14+.42*fall,a)
 	yaw = rotate_toward(yaw,_site_side,dt*.53)
-	distance = lerpf(distance,lerpf(lerpf(57.,43.,fall),32.,inspection),1.-exp(-dt*3.8))
+	distance = lerpf(distance,lerpf(range_to_site,32.,inspection),1.-exp(-dt*3.8))
 	_view()
 	_picking = true
 
@@ -869,7 +931,7 @@ func _office_step_limit(busy: bool) -> void:
 		_prior_step_limit = 0
 
 func _cancel_block_hold() -> void:
-	_held_input.pending.clear()
+	if _held_input: _held_input.pending.clear()
 	if _hold_ticks>0:
 		_hold_ticks = 0
 		get_tree().physics_frame.disconnect(_block_hold)
@@ -950,7 +1012,9 @@ func _process(dt: float) -> void:
 		_spare_ready = _spare.prepare(72)
 	if desk.visible: return
 	var real_dt := dt / Engine.time_scale
-	if order.active: order.tick(dt)
+	if order.active:
+		renewal.sweep(dt)
+		order.tick(dt)
 	# A physics event can arrive just before a long render frame.
 	# Only count frames that have actually used the impact time scale.
 	if Engine.time_scale<.1: _hit_stop = maxf(0.,_hit_stop-real_dt)

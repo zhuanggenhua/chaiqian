@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>顺拆工程 · 首击对照</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--ink:#f0f4ed;--dim:#abc0bc;--mint:#80ecc7;--edge:#354e4c}
+body{background:#0d191a;color:var(--ink);font:16px/1.55 "Microsoft YaHei UI","PingFang SC",system-ui,sans-serif;margin:0}
+main{margin:auto;padding:clamp(16px,3vw,40px);max-width:2440px}
+header,nav,section,.actions,.track,figcaption{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,figcaption{justify-content:space-between}
+header{margin-bottom:22px}
+h1{font-size:clamp(22px,2vw,32px);margin:3px 0}
+small{color:var(--mint);font-size:14px;letter-spacing:.06em}
+nav{gap:22px}a{color:var(--mint);text-underline-offset:5px}
+section{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+figure{margin:0;background:#192b2b;border:1px solid var(--edge);border-radius:9px;overflow:hidden}
+figcaption{padding:10px 16px;color:var(--dim);font-variant-numeric:tabular-nums;font-size:14px}
+strong{font-size:18px;color:var(--ink)}
+figure:last-child{border-color:#5b9c88}figure:last-child strong{color:var(--mint)}
+video{display:block;width:100%;aspect-ratio:16/9;background:#050a09;object-fit:contain}
+.track{margin:19px 0 10px}.track output{min-width:138px;font-variant-numeric:tabular-nums;text-align:right}
+input{flex:1;min-width:120px;accent-color:var(--mint);height:30px;cursor:pointer}
+button{font:inherit;color:var(--ink);border:1px solid #4a6965;background:#1b3333;min-height:42px;border-radius:6px;padding:7px 16px;cursor:pointer}
+button:hover,button:focus-visible{border-color:var(--mint)}
+#toggle{background:var(--mint);color:#102626;font-weight:700;min-width:145px}
+p{color:var(--dim);margin:14px 0 0;max-width:80ch;font-size:15px}
+#error{color:#ffa490}#error:empty{display:none}
+@media(max-width:850px){section{grid-template-columns:1fr;gap:10px}figcaption{padding:6px 10px}strong{font-size:16px}.actions{gap:7px}button{padding:7px 10px}.track{margin-top:10px}nav{font-size:14px}header{margin-bottom:14px}}
+</style>
+<main>
+<header><div><small>顺拆工程　/　01　南街办公楼</small><h1>同一位置，第一击之后</h1></div>
+<nav><a href="Chaiqian-Cohesion.mp4#t=18.8">看整段下落 ↗</a><a href="Chaiqian-Playthrough.html">八关实录 ↗</a></nav></header>
+<section>
+<figure><figcaption><strong>旧版　沿纵深贯穿</strong><span id="a"></span></figcaption><video muted playsinline preload="auto" aria-label="旧版第一击"></video></figure>
+<figure><figcaption><strong>新版　局部受损</strong><span id="b"></span></figcaption><video muted playsinline preload="auto" aria-label="新版第一击"></video></figure>
+</section>
+<div class="track"><input id="frame" aria-label="相对命中帧" type="range" min="-8" max="26" value="21"><output for="frame" id="status">正在载入</output></div>
+<div class="actions"><button id="toggle">慢放 × 0.25</button><button id="contact">命中瞬间</button><button id="prev">← 上一帧</button><button id="next">下一帧 →</button></div>
+<p id="error" role="alert"></p>
+<p>两段均为主线首关 30 帧实录，已对齐第一次闪光，停在旧版第二击前。可拖动进度条或用方向键逐帧看。</p>
+<p>从正面看，两处破口很接近。按每块楼板的缺损比例相加，命中瞬间旧版后排损失相当于 7.19 块楼板，新版为 0。这个数来自物理记录。</p>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const videos = [...document.querySelectorAll('video')];
+const starts = [243,247], labels = [$('a'),$('b')], range = $('frame'), play = $('toggle');
+const lo = +range.min, hi = +range.max;
+let wanted = +range.value, current = null, waiting = false, ready = false, playing = false, initial = true, timer;
+function pause(){
+  clearTimeout(timer);
+  playing = false;
+  play.textContent = current === hi ? '重播 × 0.25' : '慢放 × 0.25';
+}
+function fail(){
+  pause();
+  ready = false;
+  $('error').textContent = '请将两份 MP4 与对照页放在同一目录，并使用支持 H.264 的浏览器打开。';
+}
+function seek(v, n){
+  return new Promise((resolve,reject)=>{
+    const done = () => {v.removeEventListener('error',reject);resolve()};
+    v.addEventListener('seeked',done,{once:true});
+    v.addEventListener('error',reject,{once:true});
+    v.currentTime = (n+.1)/30;
+  });
+}
+async function draw(){
+  if(!ready || waiting || current === wanted) return;
+  waiting = true;
+  const n = wanted, start = performance.now();
+  try{
+    await Promise.all(videos.map((v,i)=>seek(v,starts[i]+n)));
+  }catch(e){fail();return}
+  waiting = false;
+  current = n;
+  if(current !== wanted){draw();return}
+  range.value = n;
+  labels.forEach((el,i)=>{el.textContent='第 '+(starts[i]+n)+' 帧　'+((starts[i]+n)/30).toFixed(3)+' 秒'});
+  $('status').textContent = n===0 ? '首击命中' : '命中'+(n<0?'前 ':'后 ')+Math.abs(n)+' 帧';
+  if(!playing || n===hi){pause();return}
+  timer = setTimeout(()=>{wanted++;draw()},Math.max(0,1000/7.5-(performance.now()-start)));
+}
+function show(n){pause();initial = false;wanted = Math.min(hi,Math.max(lo,n));draw()}
+range.oninput=()=>show(+range.value);
+$('prev').onclick=()=>show(wanted-1);
+$('next').onclick=()=>show(wanted+1);
+$('contact').onclick=()=>show(0);
+play.onclick=()=>{
+  if(playing){pause();return}
+  if(!ready) return;
+  playing=true;
+  play.textContent='暂停';
+  wanted = initial || current===hi || current===null ? lo : current+1;
+  initial=false;
+  draw();
+};
+document.addEventListener('keydown',event=>{
+  if(event.key==='ArrowLeft'||event.key==='ArrowRight'){
+    event.preventDefault();
+    show(wanted+(event.key==='ArrowRight'?1:-1));
+  }
+});
+Promise.all(videos.map((v,i)=>new Promise((resolve,reject)=>{
+  v.addEventListener('loadedmetadata',resolve,{once:true});
+  v.addEventListener('error',reject,{once:true});
+  v.src = i ? 'Chaiqian-Cohesion.mp4' : 'Chaiqian-Gameplay.mp4';
+}))).then(()=>{ready=true;draw()},fail);
+</script>
+</html>

@@ -60,10 +60,19 @@ func _run() -> void:
 	for i in panel.mesh.get_surface_count():
 		var mat := t.cut_mat if panel.mesh.surface_get_name(i)=="cut" else t.skin
 		check(panel.mesh.surface_get_material(i)==mat,"Wrong material after transfer")
+	var released := panel.mesh
+	var grid := p.vox
 	cut(t,p,2.)
 	cut(t,p,0.,p.size.length()+1.)
 	t.publish_motion()
 	check(not p.patch and t._retired==1 and t._merged==1 and t._sent==1,"Retired skin submitted or updates lost")
+	t.pile.deposit_plate(grid,Transform3D.IDENTITY,Vector3.ZERO,Vector3.ZERO,4.,p.code,released)
+	for i in released.get_surface_count():
+		var mat := t.rigid_cut if released.surface_get_name(i)=="cut" else t.rigid_skin
+		check(released.surface_get_material(i)==mat,"Rigid slab lost its cut or shader")
+	t.set_frame(true)
+	check(t.rigid_skin.get_shader_parameter("frame_only") and t.rigid_cut.get_shader_parameter("frame_only"),"Rigid frame view")
+	t.set_frame(false)
 	t.free()
 	print("SURFACE_STREAM_TEST failures=",failures)
 	quit(int(failures!=0))

@@ -39,6 +39,7 @@ var _hint := ""
 var _cash_glow := 0.
 var _stamp_ink := 0.
 var _survey := false
+var _invoice_rows: Array = []
 
 
 func _sheet(bg: Color) -> StyleBoxFlat:
@@ -158,6 +159,7 @@ func _layout() -> void:
 	var working: bool = live and not _data.get("settling", false)
 	var billing := not live and not _survey
 	var arcade: bool = _data.stage>=0
+	var campaign: bool = arcade and career
 	var practice := not career and not arcade and not _survey
 	var open := not _survey and (live or not career)
 	_panels.status.visible = live
@@ -166,7 +168,7 @@ func _layout() -> void:
 	_buttons.nextjob.visible = practice and live
 	_move("prevjob",Vector2(341,50))
 	_move("nextjob",Vector2(381,50))
-	_buttons.desk.accessibility_name = "选关" if arcade else "回公司"
+	_buttons.desk.accessibility_name = "回总览" if campaign else ("选关" if arcade else "回公司")
 	_buttons.survey.visible = not live
 	_buttons.survey.accessibility_name = "返回验收单" if _survey else "勘查现场"
 	_panels.survey_hint.visible = _survey and _data.has_pile
@@ -195,7 +197,7 @@ func _layout() -> void:
 	if assist: width += 130
 	if plans: width = 246
 	var left := 24.
-	_panel("tools",Rect2(left,y-36,width if working else 144,72))
+	_panel("tools",Rect2(left,y-36,width if working else 166,72))
 	_buttons.blast.visible = working and (job < 2 or assist)
 	_buttons.blast.accessibility_name = "安装炸弹  1"
 	_buttons.drill.visible = working and job == 1
@@ -215,6 +217,8 @@ func _layout() -> void:
 	_buttons.trial.accessibility_name = "开始施工" if edit else "改方案"
 	_buttons.undo.accessibility_name = "撤销  Z"
 	_buttons.ignite.accessibility_name = "起爆 × %d   E"%installed if installed else "起爆   E"
+	if _data.stage==0 and not career and installed>0:
+		_buttons.ignite.accessibility_name = "起爆   "+_money(-installed*Plan.CHARGE)+"   E"
 	_buttons.ignite.disabled = _data.busy or installed==0
 	_buttons.undo.disabled = _data.busy or not _data.can_undo
 	var edge := w-24.
@@ -224,9 +228,13 @@ func _layout() -> void:
 		button.size = Vector2(164 if key=="ignite" or (key=="trial" and edit) else 116,60)
 		button.position = Vector2(edge-button.size.x,y-30)
 		edge = button.position.x-10.
-	_panels.objective.visible = live and (plans or job==3 or _data.partial or _data.released)
+	var metered: bool = _data.stage==0 and not career and _data.expenses>0
+	var show_damage: bool = not (career and _data.stage in [0,2]) and (_data.partial or _data.released)
+	_panels.objective.visible = live and (metered or plans or job==3 or show_damage or _data.fine>0 or _data.get("target_clearance",0)>0)
 	if plans:
 		_panel("objective",Rect2(24,110,285 if _data.stage==7 else 210,42))
+	elif metered:
+		_panel("objective",Rect2(24,110,208,38))
 	else:
 		_panel("objective",Rect2(24,110,285 if _data.fine>0 and _data.stage!=5 else 180,38))
 	_panels.challenge.visible = live and _data.required>0
@@ -235,7 +243,14 @@ func _layout() -> void:
 	var hint_y := y if (edge-left-width)>=hint_w+32 else y-68
 	_panel("instructions",Rect2(roundf((w-hint_w)*.5),hint_y-22,hint_w,44))
 	_panels.bill.visible = billing
+	if campaign and billing:
+		_layout_invoice(w)
+		_canvas.queue_redraw()
+		return
 	_buttons.retry.visible = billing
+	_buttons.retry.accessibility_name = "重新施工"
+	_buttons.next.accessibility_name = "下一单"
+	_buttons["return"].accessibility_name = "回公司"
 	_buttons.next.visible = billing and not career and _data.state == "won"
 	_buttons.upgrade.visible = billing and career
 	_buttons["return"].visible = billing and career
@@ -244,16 +259,69 @@ func _layout() -> void:
 	var height := (444 if career else 370)+(144 if job==3 else 0)
 	if arcade:
 		height = 346
-		if job==3 and _data.fine>0 and not plans: height += 36
+		if _data.fine>0 and not plans: height += 36
 		if _data.expenses>0: height += 36
 	_panel("bill", Rect2(x, top, BILL_WIDTH, height))
 	var buttons_y := top + height - 68
 	_buttons.retry.size.x = 90 if career else (168 if _buttons.next.visible else 348)
+	_buttons.next.size.x = 168
+	_buttons["return"].size.x = 130
 	_buttons.retry.position = Vector2(x + 22, buttons_y)
 	_buttons.next.position = Vector2(x + 202, buttons_y)
 	_buttons.upgrade.position = Vector2(x + 120, buttons_y)
 	_buttons["return"].position = Vector2(x + 240, buttons_y)
 	_canvas.queue_redraw()
+
+
+func _layout_invoice(w: float) -> void:
+	var won: bool = _data.state=="won"
+	var plan: Dictionary = _data.plan
+	_invoice_rows.clear()
+	if plan:
+		_invoice_rows.append(["成本 / 预算",_money(plan.cost)+" / "+_money(plan.budget)])
+		if won:
+			_invoice_rows.append(["工程款（含节约）",_money(_data.invoice.gross)])
+		else:
+			_invoice_rows.append(["拆除分区","%d / %d"%[plan.progress,plan.goal]])
+	else:
+		_invoice_rows.append(["拆除净收入",_money(_data.cash)])
+		if won: _invoice_rows.append(["时间奖","+"+_money(_data.bonus)])
+		else: _invoice_rows.append(["目标收入",_money(_data.goal)])
+	if won:
+		var bill: Dictionary = _data.invoice
+		if bill.rent>0: _invoice_rows.append(["设备租金",_money(-bill.rent)])
+		else: _invoice_rows.append(["自有设备","免租"])
+		if bill.extra>0: _invoice_rows.append(["分拣加成","+"+_money(bill.extra)])
+		if _data.best>0:
+			_invoice_rows.append(["本单净额",_money(bill.total)])
+			_invoice_rows.append(["历史已领",_money(_data.best)])
+	else:
+		if _data.fine>0:
+			_invoice_rows.append(["其中底商扣款" if _data.job==1 else "其中邻楼赔偿",_money(_data.fine)])
+		if _data.get("target_clearance",0)>0:
+			_invoice_rows.append(["拆除率","%d%% / %d%%"%[_data.clearance,_data.target_clearance]])
+		elif _data.required>0:
+			_invoice_rows.append(["拆除分区","%d / %d"%[_data.dismantled,_data.required]])
+	if _data.get("affected",0)>0:
+		_invoice_rows.append(["行人赔偿已扣 ×%d"%_data.affected,_money(-_data.public_claims)])
+	var rect := Rect2(w-24-BILL_WIDTH,94,BILL_WIDTH,310+32*_invoice_rows.size())
+	_panel("bill",rect)
+	var last: bool = _data.stage==7
+	var start := Vector2(rect.position.x+22.,rect.end.y-68.)
+	var primary := start+Vector2(180,0)
+	_buttons.upgrade.hide()
+	_buttons.retry.show()
+	_buttons.retry.accessibility_name = "返工" if not won else ("改方案" if plan else "重试")
+	_buttons.next.visible = won
+	_buttons.next.accessibility_name = ("回总览" if last else "下一单")
+	_buttons["return"].visible = not won
+	_buttons["return"].accessibility_name = "回总览"
+	# Use the exact button rectangles when drawing and hit-testing.
+	_buttons.retry.position = start if won else primary
+	_buttons["return"].position = start
+	_buttons.next.position = primary
+	for key: String in ["retry","return","next"]:
+		_buttons[key].size.x = 168
 
 
 func is_surveying() -> bool:
@@ -267,6 +335,7 @@ func present(data: Dictionary) -> void:
 	reflow = reflow or data.tool!=_data.tool or data.installed!=_data.installed or data.busy!=_data.busy
 	reflow = reflow or data.charging!=_data.charging or data.can_undo!=_data.can_undo
 	reflow = reflow or data.partial!=_data.partial or data.released!=_data.released or (data.fine>0)!=(_data.fine>0)
+	reflow = reflow or (data.expenses>0)!=(_data.expenses>0)
 	if changed: _survey = false
 	if changed or data.seconds > _data.seconds:
 		_cash_glow = 0.
@@ -374,7 +443,12 @@ func _status() -> void:
 		return
 	var value: int = _data.cash
 	var tint := RED if value<0 else TEAL.lerp(TYPE,_cash_glow)
-	_text(_money(value),39,51,24,tint,117,_digits)
+	var basic: bool = _data.stage==0 and not _data.career
+	var number := _money(value)
+	var px := 24
+	if basic:
+		while px>14 and _digits.get_string_size(number,HORIZONTAL_ALIGNMENT_LEFT,-1,px).x>89.: px -= 1
+	_text(number,39,51,px,tint,117,_digits)
 	_text("/  "+_money(_data.goal),132,51,16,QUIET,95,_digits)
 	_timer(Vector2(223,51),TYPE)
 	var seconds: int = _data.seconds
@@ -384,22 +458,34 @@ func _status() -> void:
 	if _panels.objective.visible:
 		# A rising warning meter reads remaining stability, independently of earnings.
 		_tile(_panels.objective.get_rect(),PLATE)
-		var fraction := clampf(_data.strain,0.,1.)
-		for i in 7:
-			var c := QUIET if i<6 else TYPE
-			if i<roundi(fraction*7.): c = RED if fraction>.74 else AMBER
-			_canvas.draw_rect(Rect2(39+i*12,124,8,11),c if i<roundi(fraction*7.) else LINE)
-		var condition := "危险" if fraction>.74 else ("受损" if fraction>.02 else "稳固")
-		if _data.partial: condition = "局部倒塌"
-		if _data.released: condition = "倒塌"
-		_text(condition,128,129,14,TEAL if _data.released else TYPE,64,_bold)
+		if basic:
+			# The cash bar stops at zero. Keep the area and fees readable
+			# when the player is in the red and another action costs money.
+			_text("清场 %d%%"%_data.clearance,36,129,15,TYPE,81,_bold)
+			_text("费用 "+_money(_data.expenses),117,129,15,AMBER,103,_bold,RIGHT)
+		elif _data.get("target_clearance",0)>0:
+			var done: bool = _data.clearance>=_data.target_clearance
+			_text("拆除率  %d%% / %d%%"%[_data.clearance,_data.target_clearance],39,129,16,TEAL if done else TYPE,155,_bold)
+		else:
+			var fraction := clampf(_data.strain,0.,1.)
+			for i in 7:
+				var c := QUIET if i<6 else TYPE
+				if i<roundi(fraction*7.): c = RED if fraction>.74 else AMBER
+				_canvas.draw_rect(Rect2(39+i*12,124,8,11),c if i<roundi(fraction*7.) else LINE)
+			var condition := "危险" if fraction>.74 else ("受损" if fraction>.02 else "稳固")
+			if _data.partial: condition = "局部倒塌"
+			if _data.released: condition = "倒塌"
+			_text(condition,128,129,14,TEAL if _data.released else TYPE,64,_bold)
 		if _data.fine>0 and _data.stage!=5:
 			_text("赔",199,129,14,RED,23,_bold)
 			_text(_money(-_data.fine),216,130,18,RED,78,_digits,RIGHT)
 	if _panels.challenge.visible:
 		_tile(_panels.challenge.get_rect(),PLATE)
-		var goal: int = _data.required
-		_text("拆除  %d / %d"%[_data.dismantled,goal],39,176,16,TEAL if _data.dismantled>=goal else TYPE,116,_bold)
+		if _data.get("target_clearance",0)>0:
+			_text("附加条款",39,176,16,TYPE,116,_bold)
+		else:
+			var goal: int = _data.required
+			_text("拆除  %d / %d"%[_data.dismantled,goal],39,176,16,TEAL if _data.dismantled>=goal else TYPE,116,_bold)
 		if _data.stage in [4,5]:
 			var missing: bool = not _data.challenge.is_empty()
 			var task: String = ("反弹  %d / 2"%mini(2,_data.banks)) if _data.stage==4 else ("邻损  ¥%d / 500"%_data.fine)
@@ -462,12 +548,19 @@ func _message() -> String:
 		if plan.shots==0:
 			return "蓄力高抛，从天井命中" if _data.stage==7 else "卷帘门会反弹钢球"
 	elif _data.tool==0:
+		if _data.stage==0 and not _data.career:
+			if _data.installed>0: return "已装 %d 枚，点炸弹可拆回"%_data.installed
+			if not _data.started: return "点楼体安装，起爆扣 ¥%d / 枚"%Plan.CHARGE
+			if _data.clearance>=50 and _data.cash<_data.goal: return "已清过半，余量按回收价结算"
+			return ""
 		if _data.stage>=2: return "点楼体安装炸弹   ¥%d / 枚"%Plan.CHARGE
 		if _data.installed>0: return "再点炸弹可拆除"
-		if not _data.started: return "点楼体安装炸弹"
+		if not _data.started: return "点楼块安装炸弹" if _data.stage==0 else "点楼体安装炸弹"
 	elif not _data.started:
 		if _data.tool==1: return "拖动切割"
-		if _data.placed: return "按住蓄力，松开发射"
+		if _data.placed:
+			if _data.stage==2 and _data.career: return "瞄准楼体，按住蓄力，松开发射"
+			return "按住蓄力，松开发射"
 	return ""
 
 
@@ -491,7 +584,7 @@ func _tools() -> void:
 	_canvas.draw_style_box(_plate,r)
 	var y := r.get_center().y
 	if _data.settling:
-		_text("结算中 …",r.position.x,y,18,TEAL,r.size.x,_bold,CENTER)
+		_text("核算邻损…" if _data.job==3 else "统计连锁收益…",r.position.x,y,18,TEAL,r.size.x,_bold,CENTER)
 		return
 	_instructions()
 	for id: String in ["undo","trial","ignite"]:
@@ -517,7 +610,10 @@ func _tools() -> void:
 		_tile(box,_tint(key,Color("#e6f4ee") if on else Color("#3d4d52")))
 		var n: int = _data.stock[i]
 		if i==0 and n>=0: n = maxi(0,n-_data.installed)
-		_text(str(n) if n>=0 else "∞",box.position.x+81,y,23,INK if on else TYPE,39,_bold,CENTER)
+		if i==0 and _data.stage==0 and not _data.career:
+			_text(_money(Plan.CHARGE),box.position.x+71,y,18,INK if on else TYPE,54,_digits,CENTER)
+		else:
+			_text(str(n) if n>=0 else "∞",box.position.x+81,y,23,INK if on else TYPE,39,_bold,CENTER)
 		if key==_hover:
 			_tile(Rect2(box.position.x,y-78,148,38),INK)
 			_text(b.accessibility_name,box.position.x,y-59,16,TYPE,148,_bold,CENTER)
@@ -556,8 +652,8 @@ func _score(r: Rect2, won: bool) -> void:
 	_text(_money(total),x,top+90,44,TYPE,248,_digits)
 	if won and total>_data.best: _text("新纪录",x+248,top+90,17,TEAL,100,_bold,RIGHT)
 	_canvas.draw_rect(Rect2(x,top+128,348,1),LINE)
-	if _data.job==3 and _data.fine>0:
-		_text("邻损",x,top+154,16,QUIET,106)
+	if _data.fine>0:
+		_text("保留区扣款" if _data.job==1 else "邻损",x,top+154,16,QUIET,106)
 		_text(_money(-_data.fine),x+118,top+154,19,RED,230,_digits,RIGHT)
 		top += 36
 	if _data.expenses>0:
@@ -580,13 +676,40 @@ func _bill_buttons(won: bool) -> void:
 		_tile(b.get_rect(),_tint(key,TEAL if primary else LINE))
 		_text(caption,b.position.x,b.get_rect().get_center().y,18,INK if primary else TYPE,b.size.x,_bold,CENTER)
 
+func _campaign_bill(r: Rect2, won: bool) -> void:
+	var x := r.position.x+22.
+	var y := r.position.y+129.
+	for row: Array in _invoice_rows:
+		var amount: String = row[1]
+		var face := _bold if amount=="免租" else _digits
+		_text(row[0],x,y,16,INK,155)
+		_text(amount,x+155,y,19,FAILED if amount.begins_with("-") else INK,193,face,RIGHT)
+		y += 32.
+	_tile(Rect2(x,y-6,348,55),INK)
+	_text("补差到账" if _data.best>0 and won else "实际到账",x+13,y+21,15,TYPE,70,_bold)
+	_text(_money(_data.credited),x+85,y+21,23,TEAL if won else RED,117,_digits)
+	_text("余额",x+196,y+21,15,QUIET,36)
+	_text(_money(_data.company_cash),x+232,y+21,18,TYPE,103,_digits,RIGHT)
+	var note: String = _data.quip if won else _data.message
+	var long_note := _bold.get_string_size(note,HORIZONTAL_ALIGNMENT_LEFT,-1,16).x>348.
+	_canvas.draw_multiline_string(_bold,Vector2(x,y+(65. if long_note else 75.)),note,
+		CENTER,348,16,2,APPROVED if won else FAILED)
+	for key: String in ["retry","return","next"]:
+		var b: Button = _buttons[key]
+		if not b.visible: continue
+		var primary: bool = key==("next" if won else "retry")
+		var rect := b.get_rect()
+		_tile(rect,_tint(key,AMBER if primary else Color("#e7e1d1")))
+		_text(b.accessibility_name,rect.position.x,rect.get_center().y,17,INK,rect.size.x,_bold,CENTER)
+
+
 func _bill() -> void:
 	var r: Rect2 = _panels.bill.get_rect()
 	var x := r.position.x + 22.
 	var y := r.position.y
 	var won: bool = _data.state == "won"
 	var career: bool = _data.get("career", false)
-	if _data.stage>=0:
+	if _data.stage>=0 and not career:
 		_score(r,won)
 		return
 	var stamp := APPROVED if won else FAILED
@@ -596,7 +719,8 @@ func _bill() -> void:
 	_canvas.draw_style_box(_receipt, r)
 	_canvas.draw_rect(Rect2(r.position + Vector2(0,9), Vector2(r.size.x,9)), AMBER)
 	_stripes(r.position + Vector2(0,9), Vector2(r.size.x,9), INK)
-	_text("顺拆工程     /     %02d    %s" % [_data.job+1, _data.title], x, y+44, 15, muted, 230, _bold)
+	var number: int = _data.stage+1 if _data.stage>=0 else _data.job+1
+	_text("顺拆工程     /     %02d    %s" % [number, _data.title], x, y+44, 15, muted, 230, _bold)
 	_text("施工验收单" if career else "练习成绩单", x, y+79, 27, INK, 200, _bold)
 
 	# The stamp lands independently of the controls, which never shift.
@@ -607,6 +731,9 @@ func _bill() -> void:
 	_text("验收通过" if won else "未达标", -45, 0, 19, stamp, 90, _bold, CENTER)
 	_canvas.draw_set_transform(Vector2.ZERO)
 	_canvas.draw_dashed_line(Vector2(x,y+108),Vector2(x+348,y+108),Color("#978f77"),1.,5.)
+	if _data.stage>=0:
+		_campaign_bill(r,won)
+		return
 	if _data.job==3:
 		_bill_row(x,y+128,"拆除毛收入",_money(_data.gross))
 		var line := 0
@@ -671,7 +798,7 @@ func _paint() -> void:
 	if _panels.survey_hint.visible:
 		var hint: Rect2 = _panels.survey_hint.get_rect()
 		_canvas.draw_style_box(_plate, hint)
-		_text("点击废墟补拆 · 不计收入", hint.position.x, BAR_Y, 15, AMBER, hint.size.x, _bold, CENTER)
+		_text("拨动残块不影响结算", hint.position.x, BAR_Y, 15, AMBER, hint.size.x, _bold, CENTER)
 	if _survey: return
 	if _panels.status.visible: _status()
 	if _panels.menu.visible: _menu()

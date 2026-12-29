@@ -14,6 +14,19 @@ float line(float distance, float radius, float width) {
 	return 1.0 - smoothstep(radius - width, radius + width, abs(distance));
 }
 
+// Each surface keeps a fixed pitch, even inside the narrow border strip.
+// Interpolating the pitch would squeeze many complete tiles into 30 cm.
+vec3 paving(vec2 p, vec2 grid, vec2 pixels) {
+	vec2 tile = p / grid;
+	vec2 joint = abs(fract(tile + 0.5) - 0.5) * grid;
+	vec2 distance_px = joint / pixels;
+	float width = max(pixels.x, pixels.y);
+	float seam = line(min(joint.x, joint.y), 0.017, width * 0.60) * min(1.0, 0.05 / width);
+	float seed = fract(dot(floor(tile), vec2(0.3827,0.7357)));
+	seed = mix(0.5, seed, smoothstep(0.0, 0.75, min(distance_px.x, distance_px.y)));
+	return mix(vec3(0.226,0.219,0.202), vec3(0.296,0.293,0.275), seed) * (1.0 - seam*0.51);
+}
+
 void fragment() {
 	vec2 p = street;
 	vec2 a = abs(p);
@@ -23,7 +36,6 @@ void fragment() {
 	float wear = 0.46 * grit.b + 0.31 * patch.b + 0.23 * patch.g;
 	float variation = 0.41 + 0.76 * patch.g + 0.42 * grit.g;
 	vec2 pixels = max(fwidth(p), vec2(0.003));
-	float filter_width = max(pixels.x, pixels.y);
 	vec2 road_dist = abs(a - 32.0);
 	vec2 other = abs(a - 93.0);
 	// In the office park the through boulevard gives way to narrower
@@ -70,14 +82,9 @@ void fragment() {
 	float grate = line(fract(along/9.0)*9.0 - 4.5, 0.42, aa.x);
 	asphalt = mix(asphalt, vec3(0.13,0.125,0.119)*(0.77+patch.r*0.53)*(1.0-0.76*grate), channel * intersection);
 	// Concrete expansion joints stop at the edge of the demolition parcel.
-	vec2 grid = vec2(3.6, 4.8);
 	float plaza = 1.0 - smoothstep(18.9, 19.2, max(a.x, a.y));
-	grid = mix(vec2(1.4,0.86), grid, plaza);
-	vec2 joint = abs(fract(p/grid + 0.5) - 0.5) * grid;
-	float seam = line(min(joint.x, joint.y), 0.017, filter_width * 0.60) * min(1.0, 0.05 / filter_width);
-	float seed = fract(dot(floor(p/grid+0.5), vec2(0.3827,0.7357)));
-	vec3 walk = mix(vec3(0.226,0.219,0.202), vec3(0.296,0.293,0.275), seed) * variation;
-	walk *= (1.0 - seam*0.51) * (1.0 - 0.22 * plaza);
+	vec3 walk = mix(paving(p, vec2(1.4,0.86), pixels),
+			paving(p, vec2(3.6,4.8), pixels)*0.78, plaza) * variation;
 	float kerb = line(transverse - 7.64, 0.17, aa.y);
 	walk = mix(walk, vec3(0.37,0.36,0.33) * variation, kerb);
 	float turf = smoothstep(12.0,12.25,transverse) * smoothstep(46.0,46.4,max(a.x,a.y));

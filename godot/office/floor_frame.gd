@@ -148,6 +148,31 @@ class Support:
 		pose = Transform3D(basis,pivot+offset-basis*pivot)
 		unit.motion = pose
 
+	# Native and script paths consume the same ordered manifold. No shared
+	# state changes unless a compatible kernel returns the full result.
+	func ground_contact_native(kernel: Object,points: PackedVector3Array,height: float,friction: float,levels := PackedFloat32Array()) -> bool:
+		if not kernel or points.is_empty() or (levels and levels.size()!=points.size()): return false
+		var surface := Vector3(height,friction,int(not levels.is_empty()))
+		var packet := PackedVector3Array([
+			Vector3(-67,points.size(),int(compose_rotation)),pivot,offset,turn,velocity,spin,
+			pose.basis.x,pose.basis.y,pose.basis.z,pose.origin,
+			surface,Vector3(height-surface.x,friction-surface.y,0.)])
+		packet.append_array(points)
+		if levels:
+			var packed := levels.to_byte_array()
+			if packed.size()%12: packed.resize(packed.size()+12-packed.size()%12)
+			packet.append_array(packed.to_vector3_array())
+		var out: PackedVector3Array = kernel.solve(packet)
+		if out.size()!=packet.size() or out[0].x!=67. or out[0].y!=points.size(): return false
+		velocity = out[4]
+		spin = out[5]
+		if out[0].z>0.:
+			offset = out[2]
+			turn = out[3]
+			pose = Transform3D(Basis(out[6],out[7],out[8]),out[9])
+			unit.motion = pose
+		return true
+
 	# Separate position recovery from a projected contact manifold. Impulses
 	# are divided by the support mass, so the normal and both friction
 	# directions use the same inertia / mass = 18 m^2 as impulse_at().

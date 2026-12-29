@@ -353,7 +353,8 @@ func ignite(job: Control) -> void:
 	job.uses += total
 	job.info_time = 0.
 	if job.stage<6:
-		if job.stage in [2,3,4,5]: job.expenses += total*CHARGE
+		if job.stage in [2,3,4,5] or (job.stage==0 and not job.career):
+			job.expenses += total*CHARGE
 		if job.stock[0]>0:
 			job.stock[0] -= total
 			if not job.stock[0] and not job.tool:

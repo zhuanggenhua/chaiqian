@@ -204,18 +204,29 @@ func _retained_gravel() -> void:
 	site.free()
 
 func _run() -> void:
-	var travel := Vector3(4.,3.,0.)
-	var speed := travel*90.
-	var drift := Vector3(-.03,.04,0.)
-	var excess := Pile.excess_travel(travel+drift,speed,speed*.01,1./90.,.02)
-	check((travel+drift-excess).is_equal_approx(drift+travel.normalized()*.07),
-		"Only excess travel along the contact correction is removed")
-	check(Pile.excess_travel(travel,speed,speed,1./90.,.02)==Vector3.ZERO,
-		"Energy-backed flight remains unrestricted")
-	check(Pile.excess_travel(-travel,speed,Vector3.ZERO,1./90.,.02)==Vector3.ZERO,
-		"Opposite depenetration must survive")
-	check(Pile.excess_travel(Vector3.UP*.01,Vector3.UP*500.,Vector3.ZERO,1./90.,.02)==Vector3.ZERO,
-		"Contact slop must survive")
+	# Check the source pulse, before Jolt. More loose material shares the
+	# same kinetic work, including an already fractured but co-located part.
+	var radius := 5.2
+	var direct := Pile._pulse_speed(radius,0.)
+	var singles := 0.
+	for n in [1,2,8,32,128]:
+		var v := Pile._pulse_share(radius,n*.4)*direct
+		if n==1: singles = v
+		else: check(v<singles,"Adding receivers must not multiply the launch speed")
+		check(.4*n*v*v<=.66*.20*radius*radius*direct*direct,"Input work exceeded available energy")
+		check(is_equal_approx(v,Pile._pulse_share(radius,n*(.1+.3))*direct),"Splitting created impulse")
+	check(Pile._pulse_speed(radius,radius)==0.,"Impulse at outer boundary")
+	check(Pile._pulse_speed(radius,radius*.7)<direct,"No radial attenuation")
+	var coverage := Pile.Coverage.new()
+	coverage.add(1,AABB(Vector3(-.3,0.,-.3),Vector3(.6,.4,.6)))
+	coverage.add(2,AABB(Vector3(-.2,10.,-.2),Vector3(.4,.2,.4)))
+	check(coverage.highest(AABB(Vector3(-2.,8.,-2.),Vector3.ONE*2.))>10.,"High fragment missing from broad phase")
+	check(not coverage.crosses(Vector3(0.,2.,0.),1.),"Air between occupied intervals")
+	check(coverage.crosses(Vector3(-.1,9.,0.),1.2),"Ray into upper body")
+	check(not coverage.crosses(Vector3(.5,9.,0.),1.2),"Empty area inside same grid cell")
+	coverage.remove(2)
+	check(coverage.highest(AABB(Vector3.ZERO,Vector3.ONE))<.5 and not coverage.crosses(Vector3(0.,9.,0.),1.2),"Stale height after wake")
+	check(coverage.crosses(Vector3(.1,.4,.1),.01),"Support underneath removed body")
 	_retained_gravel()
 	_perforated_slab()
 	var ground := StaticBody3D.new()

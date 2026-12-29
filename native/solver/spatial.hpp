@@ -108,7 +108,7 @@ struct Spatial {
     // residual through the connected slab. The previous formulation
     // put the same eccentricity on both a post and its owner.
     void balance(V *level,const MaterialNet &net,int l,unsigned live,double *delta,V *packet,
-                 const float *incoming,const float *demand){
+                 const float *incoming,const float *demand,const V *local_first=nullptr){
         // Only imbalance of the entire connected diaphragm is an external
         // moment. A change in an internal axial reaction is not a cantilever
         // from the centre of every other unloading pier in this storey.
@@ -136,18 +136,23 @@ struct Spatial {
             float limit[16]{},load[16]{},support=0;
             unsigned active=0,owners=0;
             bool cut=false;
+            bool eccentric=false;
             for(unsigned m=part;m;m&=m-1){
                 int i=std::countr_zero(m);
                 cut|=level[i].x<.999f;
                 arm[i]=net.piers[16*l+i]-origin;
                 arm[i].y=0;
                 first+=arm[i]*float(-delta[i]);
+                if(local_first && local_first[i].dot(local_first[i])>0){
+                    first+=local_first[i];
+                    eccentric=true;
+                }
                 load[i]=max(0.f,float(incoming[i]+delta[i]));
                 support+=load[i];
                 owners|=1u<<net.owner[i];
                 if(level[i].x>0)active|=1u<<i;
             }
-            if(!cut||support<=1.e-5f||std::has_single_bit(owners))continue;
+            if(support<=1.e-5f||(!eccentric&&(!cut||std::has_single_bit(owners))))continue;
             for(unsigned m=active;m;m&=m-1){
                 int i=std::countr_zero(m);
                 float capacity=level[i].x*incoming[i]/max(.0001f,demand[i]);

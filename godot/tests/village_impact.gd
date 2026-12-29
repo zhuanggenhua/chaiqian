@@ -127,8 +127,40 @@ func _residual_impulse() -> void:
 	check(Tower._distributed_kick(g,source+Vector3.UP*12.,5.45)==Vector4.ZERO,"Distant blast spun a detached remnant")
 	check(Tower._distributed_kick(g,source+Vector3.UP*.5,1.).w<hit.w,"Footprint lost its distance falloff")
 
+func _street_contacts() -> void:
+	# Give identical masses a head-on contact in free space. A one-way
+	# mask accelerates the chip without slowing the driving floor.
+	var street := Tower.new()
+	street.village = true
+	root.add_child(street)
+	for layer: int in [2,4]:
+		var floor_body := street._moving_body(1.,1)
+		var chip := RigidBody3D.new()
+		chip.collision_layer = layer
+		chip.collision_mask = 1 if layer==2 else 5
+		floor_body.position = Vector3(-52,50,-50)
+		chip.position = floor_body.position+Vector3.RIGHT*1.5
+		floor_body.linear_velocity = Vector3.RIGHT*10.
+		for body: RigidBody3D in [floor_body,chip]:
+			var box := CollisionShape3D.new()
+			box.shape = BoxShape3D.new()
+			body.add_child(box)
+			body.gravity_scale = 0.
+			street.add_child(body)
+		for i in 14: await physics_frame
+		var a := floor_body.linear_velocity.x
+		var b := chip.linear_velocity.x
+		print("STREET_IMPULSE layer=",layer," floor=",a," fragment=",b)
+		check(a<8. and b>2. and absf(a+b-10.)<.5,"Street floor and fragments must exchange momentum")
+		floor_body.queue_free()
+		chip.queue_free()
+		await physics_frame
+	street.queue_free()
+	await physics_frame
+
 func _test() -> void:
 	_residual_impulse()
+	await _street_contacts()
 	var ground := StaticBody3D.new()
 	var shape := CollisionShape3D.new()
 	shape.shape = BoxShape3D.new()
@@ -184,7 +216,9 @@ func _test() -> void:
 	var chip := t.debris.pool.back() as Tower.Body
 	chip.linear_velocity = Vector3.UP*110.
 	for i in 3: await physics_frame
-	check(chip.linear_velocity.y>0. and chip.linear_velocity.length()<35. and h.pending(),"Solver launch should remain bounded and billable")
+	# This is an imposed flight without a collision. Reading contacts must
+	# not rewrite its velocity to the spawn cap or skip a pending claim.
+	check(chip.linear_velocity.y>100. and h.pending(),"High flight must stay unmodified and billable")
 	chip.transform = Transform3D(Basis.IDENTITY,Vector3(24.,3.,27.))
 	chip.linear_velocity = Vector3.RIGHT*19.
 	chip.angular_velocity = Vector3.ZERO

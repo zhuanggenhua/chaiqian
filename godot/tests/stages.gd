@@ -11,6 +11,7 @@ func _run() -> void:
 	await take("00-select")
 	if "--opening-replay" in OS.get_cmdline_user_args():
 		await _opening_replay()
+		if _opening_trace: _film_report()
 		finish()
 		return
 	if "--campus-controls" in OS.get_cmdline_user_args():
@@ -43,30 +44,7 @@ func _run() -> void:
 		check(job.stage==2 and job.stock[2]==-1 and game.tower.arcade_ball,"Arcade office")
 		click(game.cam.unproject_position(gun.home))
 		await wait_for(.6)
-		print("RALLY_VIEW viewport=",get_viewport().get_visible_rect()," rig=",gun.rig.position," close=",gun.close_view)
-		await take("office-aim")
-		for i in 40:
-			if job.state!="active" or job.settling: break
-			if i==2:
-				key(KEY_V)
-				await wait_for(.45)
-			var x: float = [-2.,-9.2,9.3,3.2,8.9,3.2,-9.,-3.][i%8]
-			var y := 6.2 if i<2 else 12.5+float(i%4)*2.1+floori(i/8.)*4.
-			# Keep the original 24 shots as a checkpoint. If a stack
-			# survived the landing there is still time to continue play.
-			if i==24: print("OFFICE checkpoint shots=",gun.shots," net=",job.cash," seconds=",job.time)
-			if i>=24:
-				y = 5.4+3.6*((i-24)/4)
-			check(get_viewport().get_visible_rect().has_point(game.cam.unproject_position(Vector3(x,y,gun.face))),"Visible office aim")
-			await shoot(x,y,"office"+str(i))
-			if i==1: await wait_for(3.)
-			print("OFFICE section=",game.tower.supports," margin=",game.tower.reserve," release=",game.tower.releases)
-			if i<2: check(game.tower.fixed and game.tower.fixed.units.size()>=48,"Local hits released the entire office")
-			if game.tower.falling(): await wait_for(1.4)
-		await wait_for(6.)
-		await take("office-end")
-		print("RALLY_OFFICE shots=",gun.shots," net=",job.cash," state=",job.state)
-		check(job.state=="won","Office within timer")
+		await office_round()
 		finish()
 		return
 	if "--challenges" in OS.get_cmdline_user_args():
@@ -75,6 +53,8 @@ func _run() -> void:
 		await take("01-rules")
 		click(sheet.launch.get_global_rect().get_center())
 	else:
+		click(sheet.rows[3].get_global_rect().get_center())
+		await wait_for(.55)
 		click(sheet.launch.get_global_rect().get_center())
 		await wait_for(.65)
 		check(job.stage==3 and not job.career and job.stock[2]==-1,"Open village without shop")
@@ -143,6 +123,33 @@ func _run() -> void:
 	await take("13-record")
 	print("STAGES best=",sheet.best)
 	finish()
+
+func office_round() -> void:
+	print("RALLY_VIEW viewport=",get_viewport().get_visible_rect()," rig=",gun.rig.position," close=",gun.close_view)
+	await take("office-aim")
+	for i in range(gun.shots,40):
+		if job.state!="active" or job.settling: break
+		if i==2:
+			key(KEY_V)
+			await wait_for(.45)
+		var x: float = [-2.,-9.2,9.3,3.2,8.9,3.2,-9.,-3.][i%8]
+		var y := 6.2 if i<2 else 12.5+float(i%4)*2.1+floori(i/8.)*4.
+		# Keep the original 24 shots as a checkpoint. If a stack
+		# survived the landing there is still time to continue play.
+		if i==24: print("OFFICE checkpoint shots=",gun.shots," net=",job.cash," seconds=",job.time)
+		if i>=24:
+			y = 5.4+3.6*((i-24)/4)
+		check(get_viewport().get_visible_rect().has_point(game.cam.unproject_position(Vector3(x,y,gun.face))),"Visible office aim")
+		await shoot(x,y,"office"+str(i))
+		if i==1: await wait_for(3.)
+		print("OFFICE section=",game.tower.supports," margin=",game.tower.reserve," release=",game.tower.releases,
+			" cut_m3=",game.tower.cut_volume," shot_m3=",game.tower.projectile_volume," salvage=",game.tower.salvage," removed=",game.tower.crushed_units," net=",job.cash)
+		if i<2: check(game.tower.fixed and game.tower.fixed.units.size()>=48,"Local hits released the entire office")
+		if game.tower.falling(): await wait_for(1.4)
+	await wait_for(6.)
+	await take("office-end")
+	print("RALLY_OFFICE shots=",gun.shots," net=",job.cash," state=",job.state)
+	check(job.state=="won","Office within timer")
 
 func section_walkthrough() -> void:
 	var sheet = game.desk.stages
@@ -397,7 +404,9 @@ func blueprints() -> void:
 			hud_click("trial")
 			await wait_for(.44)
 		if n==7:
-			await _site_shot(Vector3(.23,11.08,.24))
+			# A central hit can send the rebound into the back neighbour.
+			# Land in the clear strip on the near half of the roof instead.
+			await _site_shot(Vector3(.23,11.08,2.4))
 			for attempt in 55:
 				await wait_for(.1)
 				if plan.roof_hit: break
@@ -422,6 +431,7 @@ func blueprints() -> void:
 			if k in [2,10,27,41]:
 				print("PLAN k=",k," entered=",plan.entered," roof=",plan.roof_hit," cuts=",game.tower.projectile_cuts," release=",game.tower.releases," crushed=",plan.progress()," fixed=",game.tower.fixed.units.size() if game.tower.fixed else 0," cost=",plan.cost," falling=",game.tower.falling()," balls=",gun.balls.size())
 			if job.state!="active": break
+		await wait_for_claims()
 		await wait_for(.5)
 		await take("bill"+str(n))
 		print("PLAN end=",job.state," entered=",plan.entered," crushed=",plan.progress()," cost=",plan.cost," record=",sheet.best[n]," claims=",game.tower.neighbors.costs)
@@ -864,6 +874,7 @@ func _film_mark(label: String) -> void:
 # Sum elapsed wall time between consecutive callbacks. The first physics
 # signal includes server synchronization and rigid-body state callbacks.
 var _tracing := "--frame-trace" in OS.get_cmdline_user_args()
+var _opening_trace := _tracing and "--opening-replay" in OS.get_cmdline_user_args()
 var _draw_end := 0
 var _step_clock := 0
 var _idle_clock := 0
@@ -993,6 +1004,8 @@ func _sample_rest() -> void:
 		_quiet_speed = 0.
 
 var _track_remains := "--watch-remains" in OS.get_cmdline_user_args()
+var _bed_path := OS.get_environment("CQ_CAPTURE_BED")
+var _bed_tick := -1
 var _prev_meter := -1
 func _trace_remains(tw: FilmTower) -> void:
 	if int(t)==_prev_meter or not tw or not tw.pile or t<30.: return
@@ -1007,6 +1020,7 @@ func _trace_remains(tw: FilmTower) -> void:
 	var falling := 0
 	var asleep := 0
 	var peak_loc := Vector3.ZERO
+	var fastest: RigidBody3D
 	var low := 0.
 	for g in tw.clusters:
 		if g==tw.fixed: continue
@@ -1014,7 +1028,9 @@ func _trace_remains(tw: FilmTower) -> void:
 			var b := d.body as RigidBody3D
 			var v := b.linear_velocity.length()
 			var w := b.angular_velocity.length()
-			if v>peak_v: peak_loc = b.position
+			if v>peak_v:
+				peak_loc = b.position
+				fastest = b
 			low = minf(low,b.position.y)
 			peak_v = maxf(peak_v,v)
 			peak_w = maxf(peak_w,w)
@@ -1027,16 +1043,58 @@ func _trace_remains(tw: FilmTower) -> void:
 					high += 1
 					if tw.columns[id].alive: attached += 1
 					high_floor += tw.floors[id].fraction
-	print("REM t=",int(t)," top=",high," post=",attached," area=",snappedf(high_floor,.1)," asleep=",asleep," fast=",falling," v=",snappedf(peak_v,.01)," w=",snappedf(peak_w,.01)," pos=",peak_loc," low=",snappedf(low,.01)," ties=",tw.rods.links.size()," plates=",tw.folded_seats," holes=",tw.web_breaches," wings=",tw.loose_wings," fit=",tw.loose_fittings," groups=",tw.pile.rafts," runs=",tw.pile.joined_boxes," split=",tw.pile.plate_breaks," qty=",types," live=",tw.pile.active_count()," queue=",tw.pile.structural.size()+tw.pile._requests.size()," tail=",tw.pile._drift.size()," pending=",tw.impacts_pending()," falling=",tw.falling()," front=",tw.front.running()," edges=",tw._edge_queue.size()," strikes=",tw._strikes.size()," peel=",tw._peeling.size()," strips=",tw.domains.strips.size()," webs=",tw.domains.fracture_jobs.size()," contacts=",tw.pile.peak_active," excess=",tw.pile.excess_contacts," dE=",snappedf(tw.pile.excess_work,.1))
+	if _audit_rest and fastest:
+		var rid := fastest.get_rid()
+		var bottom := INF
+		for i in PhysicsServer3D.body_get_shape_count(rid):
+			var shape := PhysicsServer3D.body_get_shape(rid,i)
+			var half: Vector3 = PhysicsServer3D.shape_get_data(shape)
+			var pose := fastest.global_transform*PhysicsServer3D.body_get_shape_transform(rid,i)
+			bottom = minf(bottom,(pose*AABB(-half,half*2.)).position.y)
+		print("BED_DRIVER t=",int(t)," id=",fastest.get_instance_id()," v=",fastest.linear_velocity," w=",fastest.angular_velocity,
+			" bottom=",bottom," mask=",fastest.collision_mask," reduced_hits_live=",tw.pile._snapshot_request(0,-8)[0])
+	print("REM t=",int(t)," top=",high," post=",attached," area=",snappedf(high_floor,.1)," asleep=",asleep," fast=",falling," v=",snappedf(peak_v,.01)," w=",snappedf(peak_w,.01)," pos=",peak_loc," low=",snappedf(low,.01)," ties=",tw.rods.links.size()," plates=",tw.folded_seats," holes=",tw.web_breaches," wings=",tw.loose_wings," fit=",tw.loose_fittings," groups=",tw.pile.rafts," runs=",tw.pile.joined_boxes," split=",tw.pile.plate_breaks," qty=",types," live=",tw.pile.active_count()," queue=",tw.pile.structural.size()+tw.pile._requests.size()," tail=",tw.pile._drift.size()," pending=",tw.impacts_pending()," falling=",tw.falling()," front=",tw.front.running()," edges=",tw._edge_queue.size()," strikes=",tw._strikes.size()," peel=",tw._peeling.size()," strips=",tw.domains.strips.size()," webs=",tw.domains.fracture_jobs.size()," contacts=",tw.pile.peak_active)
 
 var _watch_launches := "--watch-launches" in OS.get_cmdline_user_args()
+var _audit_rest := "--audit-rest" in OS.get_cmdline_user_args()
+var _quiet_ticks := {}
+var _fast_sample := {}
+var _raw_peak := 0.
+var _rest_jumps := 0
+var _quiet_samples := 0
+var _measuring_bed := false
+var _rest_peak := 0.
+var _rest_top := 0.
 var _launches := {}
 func _watch_debris(tw: FilmTower) -> void:
 	if not tw or not tw.pile: return
 	for piece in tw.pile._pool:
-		if maxf(piece.size.x,piece.size.z)<1.5: continue
+		var small := maxf(piece.size.x,piece.size.z)<1.5
+		if not _audit_rest and small: continue
 		var id: int = piece.spawn_order
 		var v: Vector3 = tw.pile._motion(piece)[1]
+		if _audit_rest:
+			var ticks := int(_quiet_ticks.get(id,0))
+			_raw_peak = maxf(_raw_peak,v.length())
+			if v.length_squared()>1600. and not _fast_sample.has(id):
+				_fast_sample[id] = true
+				print("BED_FAST t=",t," id=",id," age=",tw.pile._clock-piece.born," mass=",piece.mass,
+					" launch=",piece.launched_at," v=",v," size=",piece.size," quiet=",ticks)
+			if ticks>45:
+				_quiet_samples += 1
+				if v.length_squared()>144.:
+					_rest_jumps += 1
+					print("REST_JUMP t=",t," id=",id," mass=",piece.mass," at=",piece.position," v=",v)
+					var raw := PhysicsServer3D.body_get_direct_state(piece.get_rid())
+					if raw:
+						print("REST_CONTACT age=",tw.pile._clock-piece.born," quiet=",ticks," pos=",raw.transform.origin," velocity=",raw.linear_velocity," count=",raw.get_contact_count())
+						for idx in mini(6,raw.get_contact_count()):
+							print("REST_PAIR normal=",raw.get_contact_local_normal(idx)," impulse=",raw.get_contact_impulse(idx)," point_v=",raw.get_contact_local_velocity_at_position(idx)," other_v=",raw.get_contact_collider_velocity_at_position(idx))
+			_quiet_ticks[id] = ticks+1 if v.length_squared()<.01 else 0
+			if _measuring_bed:
+				_rest_peak = maxf(_rest_peak,v.length())
+				_rest_top = maxf(_rest_top,v.y)
+		if small: continue
 		if v.y>12. and (not _launches.has(id) or _launches[id].y<=12.):
 			print("FLIGHT t=",t," id=",id," rid=",piece.get_instance_id()," size=",piece.size," mass=",piece.mass," at=",piece.position," from=",piece.launched_at," prev=",_launches.get(id)," v=",v," tier=",piece.tier)
 			var state := PhysicsServer3D.body_get_direct_state(piece.get_rid())
@@ -1053,8 +1111,15 @@ func _watch_debris(tw: FilmTower) -> void:
 		_launches[id] = v
 
 func _physics_process(_dt: float) -> void:
+	if _route_name and Engine.get_physics_frames()%6==0 and game and game.tower:
+		_sample_band(game.tower)
+	if not _bed_path.is_empty() and game and game.tower and game.tower.releases>100:
+		if _bed_tick<0: _bed_tick=Engine.get_physics_frames()
+		if Engine.get_physics_frames()-_bed_tick>=315:
+			preload("res://tests/bed_snapshot.gd").capture(game.tower,_bed_path)
+			_bed_path = ""
 	if _track_remains and game and game.tower: _trace_remains(game.tower)
-	if _watch_launches and game and game.tower: _watch_debris(game.tower)
+	if (_watch_launches or _audit_rest) and game and game.tower: _watch_debris(game.tower)
 	if _rest_track: _sample_rest()
 	elif _survey_rest and _corner_count>0: _survey_corners()
 	if not _tracing or not _step_clock: return
@@ -1092,6 +1157,8 @@ func _process(dt: float) -> void:
 		check(game._site_zoom,"Camera inspection")
 	if _film_window.is_empty() or samples.is_empty(): return
 	var tw = _observed if _observed else game.tower
+	if _opening_trace:
+		_film_window = "collapse" if tw.releases and job.state=="active" else ("ready" if job.state=="active" else "survey")
 	var viewport := get_viewport().get_viewport_rid()
 	var tick := Engine.get_physics_frames()
 	var steps: int = game.block_step-_block_tick if _observed else tick-_film_tick
@@ -1118,6 +1185,7 @@ func _process(dt: float) -> void:
 		_timings[3] = Time.get_ticks_usec()-stamp
 	tw.tick_cost.fill(0)
 	_film_tick = tick
+	if _opening_trace: return
 	if _film_window=="collapse" and t>=_trace_at: _trace_office(tw)
 	if _observed:
 		var unstable := 0
@@ -1271,6 +1339,8 @@ func _opening_sample(label: String) -> void:
 			stable += 1
 			if piece.support_id and instance_from_id(piece.support_id) is RigidBody3D: stacked += 1
 			coarse += piece.volume
+	if label=="survey" and tw.kernel and OS.has_environment("CQ_DIRECT_CONTACTS"):
+		print("SITE_VIEW ",tw.kernel.solve(PackedVector3Array([Vector3(-66,0,0),Vector3.ZERO,Vector3.ZERO])))
 	print("SITE ",label," score=",job.cash," fixed=",tw.fixed.units.size() if tw.fixed else 0,
 		" retired=",retired," loose=",tw.clusters.size()-int(tw.fixed!=null),
 		" drop=",drops.size()," max=",snappedf(drops.back(),.01) if drops else 0.,
@@ -1279,9 +1349,207 @@ func _opening_sample(label: String) -> void:
 		" core=",snappedf(tw.core_volume,.1)," escaped=",tw.escaped_units," seated=",tw.bearing_steps,
 		" impulse=",snappedf(tw.bearing_impulse,.1)," wakes=",tw.bearing_wakes," broken=",tw.bearing_splits,
 		" lost=",tw.pile.support_losses," resettled=",tw.pile.resettled," cleared=",snappedf(tw.cleared_bay_area,.1)," hanging=",tw.hanging_seats,
+		" flex_sections=",tw.front.sections," fresh_breaks=",tw.pile.fresh_breaks,
+		" pulse_count=",tw.pile.pulse_count," pulse_peak=",tw.pile.pulse_peak," pulse_work=",tw.pile.pulse_work,
+		" cap_members=",tw.stream_members," bridge_rows=",tw.rods.bridge_rows if tw.rods else 0,
+		" bridge_verified=",tw.rods.bridge_verified if tw.rods else 0,
+		" swept_bearings=",tw.pile.swept_bearings,
+		" shock_bearings=",tw.pile.shock_bearings," pressure_pairs=",tw.pile.conditioned_contacts,
+		" native_bed=",tw.pile.native_bed_stats(),
+		" native_floor=",tw.native_ground_contacts,
+		" corner_batches=",tw.native_corner_queries,
 		" mid_bow=",snappedf(_storey_bow(tw),.0001)," cap_bends=",tw.cap_bends," pane_fail=",tw.panes_racked," bed_wakes=",tw.pile.bed_wakes," sockets=",tw.rods.exposed_peak," mid_layers=",tw.mid_layers," mid_panels=",tw.mid_count," steel_peak=",tw.rods.peak," steel_ticks=",tw.rods.frames_under_load," ruptures=",tw.rods.ruptured," anchor_loss=",tw.rods.lost_anchor,
 		" recessed=",tw.rods.recessed_anchors," rim_peak=",tw.rods.rim_peak," retired_m2=",snappedf(tw.retired_bay_area,.1),
 		" visible_m3=",snappedf(visible,.1)," waiting_m3=",snappedf(queued,.1)," bulk=",tw.pile.structural.size()," wait=",tw.pile._requests.size()," tail=",tw.pile._drift.size())
+
+var _route_name := ""
+var _band_tick := -1
+var _band_prev := Vector3.ZERO
+var _chord_prev := Vector3.ZERO
+var _moving_until := -1
+var _stem_lost := {}
+const _STEM_ROOTS := [84,87,149,150]
+const _RouteBody := preload("res://office/contact_body.gd")
+
+# Each probe belongs to the very same three original floors throughout.
+# Record all three rigid body identities and the two intervening posts.
+# A broken post terminates its series. Reassignment after an island split
+# starts a new interval for reversal analysis, never a new target member.
+func _sample_stems(tw: FilmTower,tick: int) -> void:
+	if _stem_lost.size()==_STEM_ROOTS.size(): return
+	var decks := {}
+	if tw.releases:
+		for g in tw.clusters:
+			if g==tw.fixed: continue
+			for d in g.physical():
+				if not is_instance_valid(d.body): continue
+				for u in d.units: decks[u] = d.body
+	for start: int in _STEM_ROOTS:
+		if _stem_lost.has(start): continue
+		var centres := PackedVector3Array()
+		var bound := 0
+		var bearing := 0
+		var on_pile := 0
+		var ids := PackedStringArray()
+		for level in 3:
+			var id: int = start+level*16
+			var u := tw.unit_of[id]
+			var p := tw.floors[id]
+			var col := tw.columns[id]
+			if not p or not p.alive or p.fraction<.6 or not u or u.retired: break
+			if level and (not col or not col.alive or col.fraction<.5): break
+			centres.append(u.motion*p.deformed_point(p.pos))
+			var body := decks.get(u) as _RouteBody
+			if body:
+				ids.append(str(body.get_instance_id()))
+				if body.bearing: bearing |= 1<<level
+				if tw._deck_seats.has(body.get_instance_id()): on_pile |= 1<<level
+			else:
+				ids.append("fixed" if tw._standing.has(u) else "unbound")
+				if tw._standing.has(u): bound += 1
+		if centres.size()!=3:
+			_stem_lost[start] = true
+			print("BALANCE_BREAK tick=",tick," root=",start)
+			continue
+		var axis := centres[2]-centres[0]
+		var span := axis.length()
+		var offset := centres[1].distance_to((centres[0]+centres[2])*.5)
+		var lean := rad_to_deg(atan2(axis.x,axis.y))
+		var pitch := rad_to_deg(atan2(axis.z,axis.y))
+		print("BALANCE_STEM tick=",tick," root=",start," use=",job.uses,
+			" lean=",snappedf(lean,.001)," pitch=",snappedf(pitch,.001),
+			" span=",snappedf(span,.001)," skew=",snappedf(offset,.001)," y=",snappedf(centres[0].y,.001),
+			" fixed=",bound," support=",bearing," pile=",on_pile," bodies=",",".join(ids))
+
+# Follow four original, adjacent floor bays on storey 12. A disappearing
+# member never hands its label to the fastest chip or the next intact slab.
+# Angle is signed elevation of the chord. Span and internal deviations let
+# the analysis reject a torn row rather than mistake a falling end for roll.
+func _sample_band(tw: FilmTower) -> void:
+	var tick := Engine.get_physics_frames()
+	_sample_stems(tw,tick)
+	var pts := PackedVector3Array()
+	var rooted := 0
+	var seats := 0
+	var mask := 0
+	for id in range(180,184):
+		var u := tw.unit_of[id]
+		var p := tw.floors[id]
+		if not u or u.retired or not p or not p.alive: continue
+		mask |= 1 << (id-180)
+		pts.append(u.motion*p.deformed_point(p.pos))
+		if tw._standing.has(u):
+			rooted += 1
+		elif tw._deck_seats:
+			for g in tw.clusters:
+				if g==tw.fixed: continue
+				var d := g.deck(u)
+				if not d or not u in d.units: continue
+				if is_instance_valid(d.body) and tw._deck_seats.has(d.body.get_instance_id()): seats += 1
+				break
+	if mask!=15:
+		if mask!=_prior_mask: print("BALANCE_GAP tick=",tick," mask=",mask)
+		_prior_mask = mask
+		return
+	_prior_mask = mask
+	var chord := pts[3]-pts[0]
+	var signed_angle := rad_to_deg(atan2(chord.y,Vector2(chord.x,chord.z).length()))
+	var residual := maxf(pts[1].distance_to(pts[0].lerp(pts[3],1./3.)),pts[2].distance_to(pts[0].lerp(pts[3],2./3.)))
+	var centre := (pts[0]+pts[1]+pts[2]+pts[3])*.25
+	var origin := (tw.floors[180].pos+tw.floors[183].pos)*.5
+	if tick==_band_tick+6 and residual<.8 and absf(chord.length()-19.5)<1.:
+		# The player sees a whole moving storey well before the last seat
+		# lets go. Do not fire through that movement. Six ticks at 90 Hz.
+		if centre.distance_to(_band_prev)>.025 or chord.distance_to(_chord_prev)>.045:
+			_moving_until = tick+45
+	_band_prev = centre
+	_chord_prev = chord
+	_band_tick = tick
+	# Same storey, perpendicular chord through 181. Reject loss of an
+	# endpoint as a gap, even if a neighbouring bay remains in view.
+	var cross_row := PackedVector3Array()
+	for id in [177,181,185,189]:
+		var u := tw.unit_of[id]
+		var p := tw.floors[id]
+		if not u or u.retired or not p or not p.alive: break
+		cross_row.append(u.motion*p.deformed_point(p.pos))
+	var side := ""
+	if cross_row.size()==4:
+		var arm := cross_row[3]-cross_row[0]
+		var pitch := rad_to_deg(atan2(arm.y,Vector2(arm.x,arm.z).length()))
+		var depth_error := maxf(cross_row[1].distance_to(cross_row[0].lerp(cross_row[3],1./3.)),
+			cross_row[2].distance_to(cross_row[0].lerp(cross_row[3],2./3.)))
+		side = " pitch=%.3f depth=%.3f bend=%.3f"%[pitch,arm.length(),depth_error]
+	print("BALANCE_ROW tick=",tick," use=",job.uses," angle=",snappedf(signed_angle,.001),
+		" span=",snappedf(chord.length(),.001)," skew=",snappedf(residual,.001),
+		" drop=",snappedf(origin.y-centre.y,.001)," dx=",snappedf(centre.x-origin.x,.001),
+		" dz=",snappedf(centre.z-origin.z,.001),
+		" fixed=",rooted," bearing=",seats," pile_contacts=",tw.bearing_steps,side)
+
+var _prior_mask := 15
+
+# These paths are screen targets only. They never touch damage, strength,
+# velocity, time scale or scoring. Hit locations come from the player pick.
+func _route_target(route: String,index: int) -> Vector3:
+	var x: float = [-9.75,-3.25,3.25,9.75][index%4]
+	if route=="base":
+		return Vector3(x,[3.5,7.1,4.8][(index/4)%3],-10.31)
+	if route=="mid":
+		var level: float = [16.03,21.5,14.3,25.1,17.9,10.7][(index/4)%6]
+		return Vector3(x,level,-10.31)
+	var lane: Vector2 = [Vector2(9.75,16.03),Vector2(9.75,10.7),Vector2(3.25,16.03),
+		Vector2(9.75,17.9),Vector2(3.25,10.7),Vector2(9.75,7.1),Vector2(3.25,17.9),
+		Vector2(-3.25,14.3),Vector2(-3.25,10.7),Vector2(3.25,7.1)][index%10]
+	return Vector3(lane.x,lane.y,-10.31)
+
+# Use right-drag to inspect the open arcade at eye level. A column hidden
+# behind another member never counts as a direct hit: the same rendered
+# surface has to be under the player cursor. Stop tracking a member once
+# it has become a loose fragment. The usual screen re-aim handles debris.
+func _orbit_pick(tw: FilmTower,index: int) -> Vector2:
+	var views := [.42,.89,1.32,1.82,2.28,2.68,3.22,3.73,4.23,4.67,5.16,5.72]
+	var yaw: float = views[index%views.size()]
+	yaw = game.yaw+wrapf(yaw-game.yaw,-PI,PI)
+	var pitch := -.116
+	if tw.releases>64: pitch = .16
+	await _film_turn(yaw,pitch,.82)
+	await wait_for(.18)
+	if job.state!="active" or job.settling: return Vector2.INF
+	var bounds := get_viewport().get_visible_rect().grow(-32.)
+	var batch = tw.pick_batch()
+	var best := Vector2.INF
+	var nearest := INF
+	var bias := Vector3(sin(yaw),0.,-cos(yaw))*8.
+	for id in range(64,80):
+		var part := tw.columns[id]
+		var u := tw.unit_of[id]
+		if not part or not part.alive or not u or u.retired: continue
+		for fraction: float in [0.,.27,-.27]:
+			var local := part.pos+Vector3.UP*(part.size.y*fraction)
+			var aim := u.motion*part.deformed_point(local)
+			var point: Vector2 = game.cam.unproject_position(aim)
+			if not bounds.has_point(point): continue
+			var hit: Dictionary = job.pick(point,batch)
+			if hit.get("part")!=part or not job.charges.can_mount(hit): continue
+			var score := Vector2(aim.x-bias.x,aim.z-bias.z).length()+absf(fraction)
+			if score>=nearest: continue
+			var current: Dictionary = job.pick(point)
+			if current.get("part")!=part or not job.charges.can_mount(current): continue
+			nearest = score
+			best = point
+	if best.is_finite(): return best
+	var face := Vector3(bias.x,16.03,bias.z)
+	return surface_near(job,game.cam.unproject_position(face))
+
+func _route_report(tw: FilmTower,label: String) -> void:
+	print(label," route=",_route_name," t=",t," count=",job.uses," state=",job.state,
+		" gross=",job.paid," cost=",job.expenses," net=",job.cash," credit=",job.credited,
+		" cleared=",tw.cleared_bay_area," percent=",job.clearance," retired=",tw.retired_bay_area,
+		" landed=",job.balance_landed_m2," work_m2=",job.balance_work_m2," total_m2=",job.balance_total_m2,
+		" fixed=",tw.fixed.units.size() if tw.fixed else 0," releases=",tw.releases,
+		" crushed=",tw.crushed_units," contact_work=",tw.contact_work," seats=",tw.bearing_steps,
+		" lost=",tw.pile.support_losses," resettled=",tw.pile.resettled,
+		" split=",tw.pile.secondary_count," manual=",tw.pile.recovered," left=",job.time)
 
 func _opening_replay() -> void:
 	var sheet = game.desk.stages
@@ -1293,12 +1561,17 @@ func _opening_replay() -> void:
 	var tw = game.tower
 	var count: int = tw.fixed.units.size()
 	print("OPEN_MODEL cells=",count," strands=",tw.strands)
+	if _opening_trace:
+		_film_tick = Engine.get_physics_frames()
+		_start_sample()
+		_film_window = "ready"
+		tw.tick_cost.fill(0)
 	if "--grouped-office" not in OS.get_cmdline_user_args():
 		check(count==244 and tw.strands==16,"Cell replay requires the full 244 independent carriers")
 	var route: String = "inside"
 	var goal: int = job.JOBS[0].goal
-	check(job.opening_value(1.e6,Vector2.ZERO,0.,0)<=goal*.05,"Stripping every facade cannot clear the job")
-	check(job.opening_value(1.e6,Vector2.ONE*1.e6,0.,9999)<goal,"No clearance credit for exposed or mobile bays")
+	check(job.balance_value(1.e6,Vector2.ZERO,0.,1.)<=goal*.05,"Stripping every facade cannot clear the job")
+	check(job.balance_value(1.e6,Vector2.ONE*1.e6,0.,1.)<goal,"No clearance credit for exposed or mobile bays")
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--entry="): route = arg.get_slice("=",1)
 	if route.begins_with("corner") or route=="stop-after-opening":
@@ -1347,6 +1620,13 @@ func _opening_replay() -> void:
 			check(job.uses==uses,"Expected %d accepted placements at this corner, got %d"%[uses,job.uses])
 			check(job.state=="active" and tw.fixed and tw.fixed.units.size()*10>=count*9 and not tw.escaped_units and job.cash<goal,"Single corner propagated outside local bays")
 		return
+	var compare := route in ["base","wing","mid","orbit"]
+	var limit := 32
+	if compare:
+		_route_name = route
+		for arg: String in OS.get_cmdline_user_args():
+			if arg.begins_with("--route-limit="): limit = clampi(int(arg.get_slice("=",1)),1,48)
+		_route_report(game.tower,"ROUTE_START")
 	var targets := [Vector2(714,714),Vector2(866,692),Vector2(790,719)]
 	if route=="alternate": targets = [Vector2(714,493),Vector2(714,714),Vector2(866,692)]
 	var view := get_viewport().get_visible_rect().size
@@ -1357,18 +1637,38 @@ func _opening_replay() -> void:
 	follow.append_array(inside)
 	for height: float in [9.,15.,21.,27.,33.]:
 		for x: float in [-9.75,3.25,-3.25,9.75]: follow.append(Vector3(x,height,2.6))
-	for i in follow.size()+5:
+	var revisit := 0
+	for i in (limit*2 if compare else follow.size()+5):
 		if job.state!="active" or job.settling: break
+		if compare and job.uses>=limit: break
 		var p := Vector2.INF
 		# Let active progressive collapse finish before aiming again.
 		# The target can move out from under the pointer during a stroke.
-		if i>=3 and (tw.releases>count/4 or game._site_close):
+		var coasting := compare and Engine.get_physics_frames()<=_moving_until
+		if coasting or (i>=3 and (tw.releases>count/4 or game._site_close)):
+			if coasting: print("ROUTE_COAST start=",t," count=",job.uses)
 			for wait_step in 110:
-				if job.state!="active" or job.settling or not tw.falling(): break
+				if job.state!="active" or job.settling: break
+				if not tw.falling() and not (compare and Engine.get_physics_frames()<=_moving_until): break
 				await wait_for(.1)
+			if coasting:
+				print("ROUTE_COAST end=",t," count=",job.uses)
+				_route_report(game.tower,"ROUTE_AFTER")
 			if job.state!="active" or job.settling: break
 		var loose := i==5 or i==8
-		if i<3:
+		if route=="orbit":
+			p = await _orbit_pick(game.tower,i)
+			if job.state!="active" or job.settling: break
+		elif compare:
+			loose = false
+			var aim_at := _route_target(route,i)
+			var q: Vector2 = game.cam.unproject_position(aim_at)
+			p = surface_near(job,q)
+			if p.is_finite():
+				var hit: Dictionary = job.pick(p)
+				if not job.charges.can_mount(hit): p = Vector2.INF
+				elif hit.has("piece_id"): loose = true
+		elif i<3:
 			p = view*.5+(Vector2(targets[i])-Vector2(800,450))*(view.y/900.)
 			if route=="alternate": p = surface_near(job,p)
 		elif loose:
@@ -1382,8 +1682,27 @@ func _opening_replay() -> void:
 					p = q
 					break
 			if not p.is_finite(): loose=false
-		if i>=3 and not loose:
+		if not compare and i>=3 and not loose:
 			p = surface_near(job,game.cam.unproject_position(follow[clampi(i-3-int(i>5)-int(i>8),0,follow.size()-1)]))
+		# The upper storeys may now be a heap below the old screen targets.
+		# Use only the remaining slots in the original route. Require a
+		# visible, mountable face confirmed through the normal click ray.
+		if i>=3 and not p.is_finite() and tw.releases>count/4 and "--fixed-aims" not in OS.get_cmdline_user_args():
+			var batch = tw.pick_batch()
+			for sample in 48:
+				var slot := (sample+revisit)%48
+				var point := view*Vector2(.22+.08*(slot%8),.74-.09*(slot/8))
+				var face: Dictionary = job.pick(point,batch)
+				if not job.charges.can_mount(face): continue
+				var near: Dictionary = job.pick(point)
+				if not job.charges.can_mount(near): continue
+				if near.has("part") and near.part.role>=2: continue
+				if near.has("piece_id") and job.cleanup>=job.CLEANUP_LIMIT: continue
+				p = point
+				loose = near.has("piece_id")
+				revisit = (slot+1)%48
+				print("OPEN_REAIM slot=",i," screen=",point," exposed=",near.at," loose=",loose)
+				break
 		if not p.is_finite(): continue
 		motion(p)
 		await wait_for(.17)
@@ -1391,27 +1710,36 @@ func _opening_replay() -> void:
 		await wait_for(.22)
 		if job.settling or job.state!="active": break
 		if job.charges.marked.is_empty():
-			check(i>2,"Missed a reference opening")
+			check(compare or i>2,"Missed a reference opening")
 			continue
 		var before: int = job.uses
 		var recovered: int = tw.pile.recovered
-		print("OPEN_INPUT t=",t," point=",p," at=",job.pick(p).get("at")," radius=",job.blast," loose=",loose)
+		var aimed: Dictionary = job.charges._location(job.charges.marked[0]) if compare else job.pick(p)
+		if compare: loose = aimed.get("loose",false)
+		print("OPEN_INPUT t=",t," point=",p," at=",aimed.get("at")," radius=",minf(job.blast,job.BIT) if compare and loose else job.blast," loose=",loose)
 		key(KEY_SPACE)
 		await wait_for(.25)
 		await await_tool()
-		await wait_for(6. if i==2 or i==3 or (i==0 and route=="alternate") else 2.25)
+		await wait_for(2.25 if compare else (6. if i==2 or i==3 or (i==0 and route=="alternate") else 2.25))
 		_opening_sample(str(i+1))
 		print("OPEN_RESULT t=",t," count=",job.uses," score=",job.cash," state=",job.state,
 			" fixed=",tw.fixed.units.size() if tw.fixed else 0," pieces=",tw.pile.pieces.size(),
 			" releases=",tw.releases," crushed=",tw.crushed_units," work=",tw.contact_work,
 			" split=",tw.pile.secondary_count," recovered=",tw.pile.recovered)
 		check(job.uses==before+1,"One accepted action per placement")
+		if compare:
+			_route_report(game.tower,"ROUTE_RESULT")
+			continue
 		if loose: check(tw.pile.recovered>recovered,"Mounted loose block must fragment")
 		if i<3:
 			check(tw.fixed and tw.fixed.units.size()>=count/2 and job.state=="active","Early loss of the first office")
-			check(job.cash>0 and job.cash<job.JOBS[0].goal,"Opening work must pay without completing the contract")
+			check(job.cash==job.paid-job.expenses-job.fine and job.cash<goal,"Opening net income must include charges")
 		if i==2 and route!="alternate":
 			check(tw.releases>0 and tw.pile.pieces.size()>0 and tw.escaped_units==0,"No local release or usable debris")
+	if compare and job.state=="active" and not job.settling:
+		for step in 80:
+			if job.state!="active" or job.settling: break
+			await wait_for(.1)
 	await wait_receipt()
 	await wait_for(5.)
 	_opening_sample("end")
@@ -1428,14 +1756,23 @@ func _opening_replay() -> void:
 			if tw.pile._requests.is_empty() and tw.pile.structural.is_empty() and tw.pile._drift.is_empty(): break
 			await wait_for(1.)
 		await wait_for(2.)
+		if _audit_rest:
+			_measuring_bed = true
+			await wait_for(10.)
+			print("BED_REST quiet_samples=",_quiet_samples," jumps=",_rest_jumps," survey_peak=",_rest_peak," survey_up=",_rest_top,
+				" raw_peak=",_raw_peak," over40=",_fast_sample.size())
 		_opening_sample("survey")
-		print("TRAVEL reconciled=",tw.pile.reconciled_steps," peak=",tw.pile.peak_overrun)
 		check(job.credited==receipt,"Survey changed the receipt")
 		check(tw.pile._requests.is_empty() and tw.pile.structural.is_empty(),"Unpublished debris in survey")
 		check(tw.pile._drift.is_empty(),"Unresolved ballistic pieces in survey")
-	if _detail_pass: check(_inspected,"Did not enter collapse view")
+	if compare:
+		_route_report(game.tower,"ROUTE_END")
+		check(job.uses>0,"No accepted inputs in comparison")
+		_route_name = ""
+	if _detail_pass and not compare: check(_inspected,"Did not enter collapse view")
 	print("OPEN_END state=",job.state," uses=",job.uses," score=",job.cash," credit=",job.credited)
-	check(job.state=="won" and tw.cleared_bay_area>0. and job.credited>0,"Actual clearance required for settlement")
+	if not compare or job.state=="won":
+		check(job.state=="won" and job.balance_work_m2>0. and job.credited>0,"Actual clearance required for settlement")
 	check(tw.escaped_units==0,"Escaped material in opening replay")
 
 func _office_film() -> void:

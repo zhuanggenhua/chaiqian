@@ -44,44 +44,6 @@ inline V frame_turn(M a,M b) {
     if(axis.dot(skew)<0)axis=-axis;
     return axis.unit()*std::atan2(s,c);
 }
-// When two surfaces close on a loose fragment the rigid problem has
-// incompatible normal velocities. Resolve the squeezed material in the
-// common normal only. Preserve tangential escape, motion of the support,
-// and pre-impact energy. Never use an absolute world speed as restitution.
-struct CrushPair {
-    struct Face { V axis,own,other;float pressure=0; };
-    Face face[6]{};
-    V proposed;
-    explicit CrushPair(V v):proposed(v){}
-    void sample(V axis,V local,V other,float pressure){
-        // Tag by surface normal, not by the direction of motion: changing
-        // the reference velocity must not change the contact condition.
-        float x=std::abs(axis.x),y=std::abs(axis.y),z=std::abs(axis.z);
-        int i=x>=y&&x>=z?(axis.x<0):y>=z?2+(axis.y<0):4+(axis.z<0);
-        if(pressure>face[i].pressure)face[i]={axis,local,other,pressure};
-    }
-    V resolve(float bounce) const{
-        V result=proposed;
-        float peak=0;
-        for(int i=0;i<6;i++)for(int j=i+1;j<6;j++){
-            const Face &a=face[i],&b=face[j];
-            if(a.pressure==0||b.pressure==0||a.axis.dot(b.axis)>-.8f)continue;
-            V axis=(a.axis-b.axis).unit();
-            float left=a.other.dot(axis),right=b.other.dot(axis);
-            float closure=left-right;
-            float work=closure*min(a.pressure,b.pressure);
-            if(work<=peak)continue;
-            peak=work;
-            // The opposing faces absorb the work of compression. Only
-            // deformation along their common normal dissipates energy.
-            float hi=left+bounce*max(closure,left-a.own.dot(axis));
-            float lo=right-bounce*max(closure,b.own.dot(axis)-right);
-            float v=proposed.dot(axis);
-            result=proposed+axis*(clamp(v,lo,hi)-v);
-        }
-        return result;
-    }
-};
 #include "batch.hpp"
 #include "plumes.hpp"
 #include "material_net.hpp"
@@ -246,17 +208,56 @@ struct Kernel {
     // Written during PhysicsServer flush_queries, drained before the
     // structural jobs start. No Object*, RID or direct state escapes.
     std::vector<V> rubble_hits;
+    // A slow body still participates in the Jolt solver. Only the copy
+    // of its manifold to gameplay is redundant. Save the original report
+    // capacity and the best hit seen from a moving counterpart this tick.
+    std::unordered_map<uint64_t,int> reduced;
+    struct MirroredHit {
+        size_t offset;
+        // Same strongest-first, lexicographic tie break as Contacts::before.
+        struct Key {
+            std::array<float,19> fields{};
+            int64_t local_shape{},other_shape{};
+            uint64_t sender{};
+            auto operator<=>(const Key &) const = default;
+        };
+        Key hit{},strike{};
+    };
+    std::unordered_map<uint64_t,MirroredHit> reciprocal_hits;
+    uint64_t reciprocal_count=0;
     // Only the main thread writes these, during Jolt query flush and
     // the subsequent physics tick. No Body, state or Variant survives.
     std::vector<V> deck_hits,deck_scratch;
     std::unordered_map<uint64_t,int> deck_tiles;
+    // The pile publishes a parked object's identity until it wakes or
+    // returns to its pool. Keep only values, never a body or direct state.
+    struct BedTarget {
+        V birth;
+        bool grid;
+        uint64_t visit=0;
+        size_t offset=0;
+        double sum=0;
+    };
+    std::unordered_map<uint64_t,BedTarget> bed_targets;
+    std::vector<V> bed_hits;
+    uint64_t bed_visit=0;
     // Manifold lifetime belongs to this site's released stream. A driven
     // seat can already touch something before its first released callback.
     std::unordered_map<uint64_t,bool> deck_touching;
     // Mirrors the insertion order of the gameplay pool, not the
     // nondeterministic order of Jolt's contact callbacks.
-    struct LiveRock {uint64_t id;float reach; double age=0,quiet=0,hot=0;float mass=0;};
+    struct LiveRock {
+        uint64_t id;float reach; double age=0,quiet=0,hot=0;float mass=0;
+        int reports=0;
+        float still=0;
+        float overburden=0;
+    };
     std::vector<LiveRock> rocks;
+    // Only live rubble pressed against a lower support participates. The
+    // value is the mass on the opposite face, never a velocity correction.
+    float bed_fraction=0;
+    std::unordered_map<uint64_t,float> bed_load;
+    std::unordered_map<uint64_t,float> bed_impulse_scale;
     // Filled only at the active-pool barrier, never while contact listeners
     // run. The deck and chip see the same incoming twist in either order.
     struct Incident {
@@ -2019,6 +2020,7 @@ inline void material_edges(V *cells,int count){
 inline void gravity_net(V *p,MaterialNet &net,bool route=false,bool local=false,bool islands=false,SupportSweep *sweep=nullptr,float *sections=nullptr,office_solver::Graph* solver=nullptr,office_solver::Spatial *space=nullptr){
     int h=int(p[0].y),width=net.width,rows=h*width;
     if(sweep && sweep->air_centroid)std::fill_n(sweep->bearing_origin,256,V{});
+    if(sweep)std::fill_n(sweep->has_centroid,256,false);
     V *cells=p+1+rows*4;
     if(solver)solver->build(p,net,h,cells);
     SupportIslands graph;
@@ -2033,7 +2035,7 @@ inline void gravity_net(V *p,MaterialNet &net,bool route=false,bool local=false,
     float reserve=1;
     int worst=-1;
     for(int l=h-1;l>=0;l--){
-        V pressure[16]{},centres[16]{},flux[16]{};
+        V pressure[16]{},centres[16]{},flux[16]{},local_first[16]{};
         float area[16]{},sum[16]{},demand[16]{},reserve_credit[16]{};
         unsigned set[16]{},mask=0;
         V *level=cells+16*l;
@@ -2084,6 +2086,19 @@ inline void gravity_net(V *p,MaterialNet &net,bool route=false,bool local=false,
             V center=centres[q]*(1.f/n);
             V neutral=area[q]>.001f?pressure[q]*(1/area[q]):center;
             V offset=center-neutral;
+            // r[2] is input only for the 16-column catalogue. Its output
+            // remains the residual lever used by the bearing integrator.
+            // Carry the reaction across a real transfer slab exactly once.
+            if(width==16 && n==1 && r[2].y==-81.f && sweep){
+                int i=std::countr_zero(set[q]),k=l*width+q;
+                V lever{r[2].x,0,r[2].z};
+                local_first[i]=lever*mass;
+                if(above[i]>0 && l+1<h)
+                    local_first[i]+=(net.piers[16*(l+1)+i]-center)*above[i];
+                sweep->has_centroid[k]=true;
+                sweep->gravity_arm[k]=lever;
+                sweep->bearing_origin[k]={center.x,area[q],center.z};
+            }
             if(sweep && sweep->air_centroid && area[q]>.001f)
                 sweep->bearing_origin[l*width+q]={neutral.x,area[q],neutral.z};
             if(sweep && sweep->cyclic_enabled>=3){
@@ -2101,6 +2116,7 @@ inline void gravity_net(V *p,MaterialNet &net,bool route=false,bool local=false,
                 // solve. Neither credit them as donors nor preload them again.
                 for(int i=0;i<16;i++)if(set[q]>>i&1){
                     above[i]=transient[i]=0;flux[i].x=0;
+                    local_first[i]={};
                 }
                 r[3].y=-1;
                 continue;
@@ -2168,7 +2184,7 @@ inline void gravity_net(V *p,MaterialNet &net,bool route=false,bool local=false,
                     int i=std::countr_zero(m);
                     required[i]=level[i].x+flux[i].x;
                 }
-                space->balance(level,net,l,fixed,delta,p,above,required);
+                space->balance(level,net,l,fixed,delta,p,above,required,local_first);
             }
             for(int i=0;i<16;i++)if(fixed>>i&1){
                 if(!delta[i])continue;
@@ -2296,7 +2312,14 @@ inline void bearings(V *p,int bodies,int step,bool geometric=false,Kernel::Beari
             sweep->returning[i].active=false;
         q[11]=q[12]={};
         // The supported integrator uses this same inertial mass floor.
-        if(suspended)q[11].y=-9.81f*max(1.f,q[7].x);
+        if(suspended){
+            q[11].y=-9.81f*max(1.f,q[7].x);
+            if(sweep && sweep->has_centroid[i]){
+                V axis=sweep->bearing_origin[i], r=sweep->gravity_arm[i];
+                r.x+=axis.x-q[8].x; r.z+=axis.z-q[8].z;
+                q[12]=(M(q)*r).cross(q[11]);
+            }
+        }
     }
     // Sum incremental first moments about the original stress-free
     // column line. Use the deformed tributary centres, including the
@@ -2319,7 +2342,7 @@ inline void bearings(V *p,int bodies,int step,bool geometric=false,Kernel::Beari
         // On a suspended socket there is no static eccentric couple.
         // Sample both endpoints and apply their common reaction at the
         // remaining footprint, retaining q[4] as the inertial centre.
-        if(attached && air[i] && sweep && sweep->air_centroid){
+        if(sweep && (sweep->has_centroid[i] || (attached && air[i] && sweep->air_centroid))){
             V origin=sweep->bearing_origin[i];
             if(origin.y>0){base.x=origin.x;base.z=origin.z;}
         }
@@ -2533,12 +2556,16 @@ inline void bearings(V *p,int bodies,int step,bool geometric=false,Kernel::Beari
         }
         // Internal couples telescope: a rigid translation cancels, and
         // the upper joint returns its equal and opposite reaction here.
+        // A projecting deck has an eccentric mass centre, not a diagonally
+        // deformed post in the rest frame. Its load shift is already in
+        // gravity_net; only the actual column chord contributes P-delta.
+        const V head=sweep && sweep->has_centroid[i]?base+V{0,3.6f,0}:q[8];
         if(owner && owner->spatial.enabled && attached && axial_load[i]>0){
             // P-small-delta: the axial resultant follows the compressed
             // chord, not the undeformed vertical. End rotations already
             // enter the large-scale P-Delta moment below. Only the local
             // shear drift relative to that rotating socket belongs here.
-            V chord=seat.local(a.point(q[8])-origin);
+            V chord=seat.local(a.point(head)-origin);
             float length=chord.len();
             if(length>0){
                 float axial=max(0.f,axial_load[i]+f.y);
@@ -2549,7 +2576,7 @@ inline void bearings(V *p,int bodies,int step,bool geometric=false,Kernel::Beari
         // Each upper rotational DOF already returns a couple. Subtract
         // that share analytically, avoiding cancellation between large
         // first moments. Only the increment across this joint does work.
-        V lever=a.point(q[8])-origin;
+        V lever=a.point(head)-origin;
         V moment=seat*flex+q[9]+lever.cross({0,-axial_load[i],0});
         float compression=f.y;
         f=seat*f;

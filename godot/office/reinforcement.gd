@@ -3,6 +3,7 @@ extends Node3D
 ## stay in member coordinates even when their Jolt bodies are replaced.
 const Structure = preload("res://office/structure.gd")
 const Frame = preload("res://office/floor_frame.gd")
+const Fold = preload("res://office/local_fold.gd")
 const MAX_SEGMENTS := 3072
 # The native post section (kernel.hpp) reaches yield at this opening.
 # Use the same force scale on a released ligament. The lip has a longer
@@ -213,6 +214,10 @@ var frames_under_load := 0
 var displayed := 0
 var _batch: MultiMesh
 var _cursor := 0
+# Both the native links and the script-owned socket ends write the same
+# 3 x 4 rows. Never mix slot writes with bulk uploads on this MultiMesh.
+var _rows := PackedFloat32Array()
+var _capacity := 0
 
 func _ready() -> void:
 	if DisplayServer.get_name()=="headless": return
@@ -315,13 +320,117 @@ func attach(a: Structure.Unit,b: Structure.Unit,p: Structure.Part,q: Structure.P
 	links.append(link)
 	started += 1
 
+# A dense index lasts one solve only. A seat changing owner between
+# steps, a newly cut opening, and a yielded anchorage all take effect
+# before the next projection. No scene object is dereferenced in C++.
+var _bridge_mode := 0 if "--script-bridges" in OS.get_cmdline_user_args() else -1
+var _bridge_audit := "--audit-bridges" in OS.get_cmdline_user_args()
+var _body_rows: Dictionary[Structure.Unit,int] = {}
+var _anchor_rows: Dictionary[Structure.Part,int] = {}
+var bridge_rows := 0
+var bridge_verified := 0
+
+func _anchor_index(rows: PackedVector3Array,active: Dictionary,standing: Dictionary,folds: Dictionary,u: Structure.Unit,p: Structure.Part) -> int:
+	var first: int = _anchor_rows.get(p,0)
+	if first: return first
+	var body: int = _body_rows.get(u,0)
+	if not body:
+		var d: Structure.Cluster = active.get(u)
+		var s: Frame.Support = standing.get(u)
+		if not d and not s: return 0
+		body = rows.size()
+		_body_rows[u] = body
+		rows.resize(body+12)
+		var pose := u.motion
+		rows[body] = pose.basis.x
+		rows[body+1] = pose.basis.y
+		rows[body+2] = pose.basis.z
+		rows[body+3] = pose.origin
+		var mass := d.inverse_mass if d else u.mass
+		rows[body+11] = Vector3(mass,0,int(d==null))
+		rows[body+11].y = mass-rows[body+11].x
+		if d:
+			rows[body+4] = d.frame_center
+			rows[body+5] = d.frame_v
+			rows[body+6] = d.frame_spin
+			rows[body+8] = d.frame_inertia.x
+			rows[body+9] = d.frame_inertia.y
+			rows[body+10] = d.frame_inertia.z
+		else:
+			rows[body+4] = s.pivot
+			rows[body+5] = s.velocity
+			rows[body+6] = s.spin
+			rows[body+7] = s.offset
+	var grid := p.plate!=null and p.plate.active
+	if grid and p.plate.grid.size()!=25: return 0
+	first = rows.size()
+	_anchor_rows[p] = first
+	rows.resize(first+7)
+	rows[first] = Vector3(body,int(grid),int(p.fitted))
+	var loss := p.loss()
+	rows[first+1] = Vector3(p.pos.y,p.size.y,loss)
+	var fold: Fold = folds.get(p.cell) if p.fitted else null
+	rows[first+2] = Vector3(loss-rows[first+1].z,int(fold!=null),0.)
+	if p.fitted:
+		rows[first+3] = p.frame.basis.x
+		rows[first+4] = p.frame.basis.y
+		rows[first+5] = p.frame.basis.z
+		rows[first+6] = p.frame.origin
+	if grid: rows.append_array(p.plate.grid)
+	if fold:
+		rows.append(fold.axis*fold.omega)
+		rows.append(fold.pin)
+		var slab := fold.slab.frame
+		rows.append(slab.basis.x)
+		rows.append(slab.basis.y)
+		rows.append(slab.basis.z)
+		rows.append(slab.origin)
+	return first
+
+func _bridge_packet(tower: Node,active: Dictionary,dt: float) -> PackedVector3Array:
+	var rows := PackedVector3Array()
+	if _bridge_mode<0:
+		var flag: PackedVector3Array = tower.kernel.solve(PackedVector3Array([Vector3(-69,0,0)]))
+		_bridge_mode = int(flag.size()==1 and flag[0]==Vector3(69,1,0))
+	if not _bridge_mode: return rows
+	var standing: Dictionary = tower._standing
+	var folds: Dictionary = tower._folds
+	rows.resize(2+6*_intact.size())
+	rows[0] = Vector3(-69,_intact.size(),dt)
+	rows[1] = Vector3(dt-rows[0].z,0,0)
+	var j := 2
+	for link in _intact:
+		var left := _anchor_index(rows,active,standing,folds,link.a,link.left)
+		var right := _anchor_index(rows,active,standing,folds,link.b,link.right)
+		if not left or not right or rows.size()>=100000:
+			rows.clear()
+			break
+		rows[j] = Vector3(left,right,int(link.distributed))
+		rows[j+1] = link.ra
+		rows[j+2] = link.rb
+		var section := Vector3(link.gauge,link.strength,link.set_length)
+		var scale := Vector3(link.share,link.grip,0.)
+		scale.z = link.share-scale.x
+		rows[j+3] = section
+		rows[j+4] = scale
+		rows[j+5] = Vector3(link.gauge-section.x,link.strength-section.y,link.grip-scale.y)
+		j += 6
+	_body_rows.clear()
+	_anchor_rows.clear()
+	if not rows: return rows
+	var solved: PackedVector3Array = tower.kernel.solve(rows)
+	if solved.size()!=rows.size() or solved[0].x!=69.:
+		push_error("Invalid reinforcement batch")
+		_bridge_mode = 0
+		return PackedVector3Array()
+	bridge_rows += _intact.size()
+	return solved
+
 func step(tower: Node,active: Dictionary,dt: float = 1./90.) -> void:
 	var count := 0
 	_intact.clear()
 	var packet := PackedVector3Array()
-	if tower.kernel:
-		packet.resize(1+links.size()*3)
-		packet[0] = Vector3(-2,0,0)
+	var native: Object = tower.kernel
 	for i in range(links.size()-1,-1,-1):
 		var link := links[i]
 		var a := link.a
@@ -348,27 +457,56 @@ func step(tower: Node,active: Dictionary,dt: float = 1./90.) -> void:
 			link.fraction_a = p.fraction
 			link.fraction_b = q.fraction
 		if link.failed: continue
-		link.pa = a.motion*p.deformed_point(link.ra)
-		link.pb = b.motion*q.deformed_point(link.rb)
-		if tower.kernel:
-			var j := 1+_intact.size()*3
-			packet[j] = link.pa
-			packet[j+1] = link.pb
-			packet[j+2] = Vector3(link.gauge,link.strength,link.set_length)
 		_intact.append(link)
-	if tower.kernel and _intact:
-		packet.resize(1+_intact.size()*3)
-		packet = tower.kernel.solve(packet)
-		tower.native_steel += _intact.size()
+	var dense := false
+	if native and _intact and _bridge_mode!=0 and (_bridge_audit or _intact.size()>=6):
+		packet = _bridge_packet(tower,active,dt)
+		dense = not packet.is_empty()
+	if not dense or _bridge_audit:
+		var old_packet := PackedVector3Array()
+		if native:
+			old_packet.resize(1+_intact.size()*3)
+			old_packet[0] = Vector3(-2,0,0)
+		var pos := 1
+		for link in _intact:
+			link.pa = link.a.motion*link.left.deformed_point(link.ra)
+			link.pb = link.b.motion*link.right.deformed_point(link.rb)
+			if native:
+				old_packet[pos] = link.pa
+				old_packet[pos+1] = link.pb
+				old_packet[pos+2] = Vector3(link.gauge,link.strength,link.set_length)
+				pos += 3
+		if native and _intact: old_packet = native.solve(old_packet)
+		if not dense: packet = old_packet
+		else:
+			for k in _intact.size():
+				var j := 2+6*k
+				if packet[j+1]!=_intact[k].pa or packet[j+2]!=_intact[k].pb or packet[j]!=old_packet[3*k+1] or packet[j+3]!=old_packet[3*k+2] or packet[j+4].x!=old_packet[3*k+3].x:
+					push_error("Bridge endpoint or constitutive mismatch at %d"%k)
+					break
+				bridge_verified += 1
+	if native: tower.native_steel += _intact.size()
 	for i in _intact.size():
 		var link := _intact[i]
 		var a := link.a
 		var b := link.b
 		var q := link.right
 		var old := link.work
-		if tower.kernel:
-			link.direction = packet[i*3+1]
-			var response := packet[i*3+2]
+		var dense_force := 0.
+		if native:
+			var response: Vector3
+			if dense:
+				var j := 2+6*i
+				link.direction = packet[j]
+				link.pa = packet[j+1]
+				link.pb = packet[j+2]
+				response = packet[j+3]
+				link.failed = packet[j+4].x>0.
+				dense_force = packet[j+4].y
+			else:
+				link.direction = packet[i*3+1]
+				response = packet[i*3+2]
+				link.failed = packet[i*3+3].x>0.
 			link.set_length = response.y
 			if link.distributed:
 				var bond: float = link.envelope()
@@ -378,7 +516,6 @@ func step(tower: Node,active: Dictionary,dt: float = 1./90.) -> void:
 			else:
 				link.load = response.x
 				link.work += response.z
-			link.failed = packet[i*3+3].x>0.
 		else:
 			var d := link.pb-link.pa
 			link.pull(d.length())
@@ -393,14 +530,19 @@ func step(tower: Node,active: Dictionary,dt: float = 1./90.) -> void:
 		var right: Structure.Cluster = active.get(b)
 		var force: float
 		if not _legacy and tower.recover_bays and a!=b:
-			var va: Vector2 = Bridge.endpoint(left,tower._standing.get(a),link.pa,link.direction)
-			var vb: Vector2 = Bridge.endpoint(right,tower._standing.get(b),link.pb,link.direction)
-			var rate: float = vb.x-va.x
-			if link.left.fitted and tower._folds.has(link.left.cell):
-				rate -= link.direction.dot(a.motion.basis*tower._folds[link.left.cell].speed_at(link.ra))
-			if q.fitted and tower._folds.has(q.cell):
-				rate += link.direction.dot(b.motion.basis*tower._folds[q.cell].speed_at(link.rb))
-			force = link.traction(rate,va.y+vb.y,dt)
+			if dense and not _bridge_audit:
+				force = dense_force
+			else:
+				var fold_a: bool = link.left.fitted and tower._folds.has(link.left.cell)
+				var fold_b: bool = q.fitted and tower._folds.has(q.cell)
+				var va: Vector2 = Bridge.endpoint(left,tower._standing.get(a),link.pa,link.direction)
+				var vb: Vector2 = Bridge.endpoint(right,tower._standing.get(b),link.pb,link.direction)
+				var rate: float = vb.x-va.x
+				if fold_a: rate -= link.direction.dot(a.motion.basis*tower._folds[link.left.cell].speed_at(link.ra))
+				if fold_b: rate += link.direction.dot(b.motion.basis*tower._folds[q.cell].speed_at(link.rb))
+				force = link.traction(rate,va.y+vb.y,dt)
+				if dense and link.direction*force!=link.direction*dense_force:
+					push_error("Bridge reaction mismatch at %d"%i)
 		elif not _legacy and tower.recover_bays and q.branch and tower._hanging.has(q):
 			# This DOF is a hinge on one carrier. Project into its scalar
 			# inertia, using the free material mass to bound the response
@@ -431,13 +573,26 @@ func step(tower: Node,active: Dictionary,dt: float = 1./90.) -> void:
 	loaded = count
 
 func _line(a: Vector3,b: Vector3) -> void:
-	if _cursor>=MAX_SEGMENTS: return
+	if _cursor>=_capacity: return
 	var y := b-a
 	var n := y.length()
 	if n<.01: return
 	var basis := Basis(Quaternion(Vector3.UP,y/n))
 	basis.y *= n+.021
-	_batch.set_instance_transform(_cursor,Transform3D(basis,(a+b)*.5))
+	var center := (a+b)*.5
+	var k := _cursor*12
+	_rows[k] = basis.x.x
+	_rows[k+1] = basis.y.x
+	_rows[k+2] = basis.z.x
+	_rows[k+3] = center.x
+	_rows[k+4] = basis.x.y
+	_rows[k+5] = basis.y.y
+	_rows[k+6] = basis.z.y
+	_rows[k+7] = center.y
+	_rows[k+8] = basis.x.z
+	_rows[k+9] = basis.y.z
+	_rows[k+10] = basis.z.z
+	_rows[k+11] = center.z
 	_cursor += 1
 
 var kernel
@@ -521,8 +676,15 @@ func _socket_steel() -> void:
 func _process(_dt: float) -> void:
 	if not _batch or (not _cursor and not links and not _sockets and not _strips and not _stubs): return
 	_cursor = 0
-	var batch: bool = kernel!=null and links.size()>=12 and links.size()*7<=MAX_SEGMENTS*4
-	if batch and _geometry.is_empty(): _geometry.resize(1+MAX_SEGMENTS*4)
+	_capacity = _batch.instance_count
+	var batch: bool = kernel!=null and links.size()>=12 and links.size()*7<=_capacity*4
+	if batch:
+		# Up to four legs per failed link. Grow the CPU packet on demand,
+		# keeping the GPU allocation fixed through births and retirements.
+		var needed := 1+4*mini(_capacity,ceili(links.size()/32.)*128)
+		if _geometry.size()<needed: _geometry.resize(needed)
+	elif _rows.size()!=_capacity*12:
+		_rows.resize(_capacity*12)
 	var j := 1
 	for link in links:
 		if link.a.retired or link.b.retired or not link.left.alive or not link.right.alive: continue
@@ -559,13 +721,15 @@ func _process(_dt: float) -> void:
 			_line(b,v)
 			_line(v,v+Vector3.DOWN*.31-edge_b*(.18*skew))
 	if batch:
-		_geometry[0] = Vector3(-6,(j-1)/7,MAX_SEGMENTS)
+		_geometry[0] = Vector3(-6,(j-1)/7,(_geometry.size()-1)/4)
 		var buffer: PackedVector3Array = kernel.solve(_geometry)
 		_cursor = int(buffer[0].x)
 		native_segments += _cursor
-		_batch.buffer = buffer.slice(1).to_byte_array().to_float32_array()
+		_rows = buffer.slice(1,1+4*_cursor).to_byte_array().to_float32_array()
+		_rows.resize(_capacity*12)
 	if _strips: _strip_steel()
 	if _sockets: _socket_steel()
 	if _stubs: _show_ends()
+	if _cursor: _batch.buffer = _rows
 	_batch.visible_instance_count = _cursor
 	displayed = maxi(displayed,_cursor)

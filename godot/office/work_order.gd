@@ -2,6 +2,7 @@ extends Control
 ## South Street contracts. Choose the scene and the equipment independently.
 const Firm = preload("res://office/firm.gd")
 const Structure = preload("res://office/structure.gd")
+const ContactBody = preload("res://office/contact_body.gd")
 const JOBS := Firm.JOBS
 var blast := 5.45
 const BIT := 2.6
@@ -28,7 +29,8 @@ var expenses := 0
 var path: Array[Vector3] = []
 var head := Vector3.ZERO
 var delay := 0.
-var wait_left := 0.
+const CHAIN_SECONDS := 5.
+var inspection_elapsed := 0.
 var last_point := Vector3.ZERO
 var flare := ""
 var fade := 0.
@@ -41,6 +43,7 @@ var hud_time := 0.
 const Stages = preload("res://hud/stages.gd")
 var stage := -1
 var career := false
+var invoice: Dictionary = {}
 var settling := false
 var credited := 0
 var reward := 0
@@ -49,6 +52,8 @@ var proceeds := [0,0,0,0]
 var claims: Array[Dictionary] = []
 var quiet := 0.
 const CLEANUP_LIMIT := 720
+const STREET_RATE := 124.
+const CONTRACT_BALL_RATE := 30.
 var work_credit := 0
 var cleanup := 0
 # First contract. Strip-out, saw cuts and processing loose material have
@@ -58,6 +63,19 @@ const SLAB_RATE: float = 21.
 const STRIP_RATE: float = .48
 const CLEARANCE_PER_M2: float = 1.25
 const RECOVERY_RATE := 40
+# Free challenge only. The client pays for cleared floor area. The initial
+# strip and saw-cut payment is an advance against this same contract.
+const CLEARANCE_BID := 6000
+const OFFICE_BID := CLEARANCE_BID+1200
+const SURVEY_PERIOD := .10
+const BEARING_TIME := .25
+var balance_total_m2 := 0.
+var balance_landed_m2 := 0.
+var balance_work_m2 := 0.
+var _surface_m2 := PackedFloat32Array()
+var _seat_time := PackedFloat32Array()
+var _certified := PackedByteArray()
+var _touching := PackedByteArray()
 var concrete_cut: Vector2 = Vector2.ZERO
 var direct_volume := 0.
 var facade_area: float = 0.
@@ -67,6 +85,12 @@ var salvaging := false
 var recovery_start := 0
 var village := false
 var company_cash := 0
+var public_claims := 0
+var affected := 0
+var clearance := 0
+var target_clearance := 0
+var _survey_in := 0.
+var _opening_total := 0
 var finished := 0
 
 func setup(owner_game: Node, panel: CanvasLayer) -> void:
@@ -77,7 +101,10 @@ func setup(owner_game: Node, panel: CanvasLayer) -> void:
 	hud.action.connect(command)
 
 func begin(index: int, contracted := false, level_index := -1) -> void:
-	if contracted and not game.firm.ready(index): return
+	if contracted:
+		if level_index>=0:
+			if not game.firm.available(level_index): return
+		elif not game.firm.ready(index): return
 	stage = level_index
 	career = contracted
 	active = true
@@ -85,7 +112,21 @@ func begin(index: int, contracted := false, level_index := -1) -> void:
 	village = job==Firm.VILLAGE
 	game.site(job,stage)
 	game.tower.arcade_ball = stage>=2
+	game.tower.contract_front = career and stage in [0,1,2]
+	clearance = 0
+	_survey_in = 0.
+	target_clearance = Firm.CLEARANCE[stage] if career and stage>=0 and stage<6 else 0
+	_opening_total = 0
+	if stage==0 or (career and stage==2): _start_balance_survey()
+	if target_clearance:
+		for u in game.tower.units:
+			if stage!=1 or u.level>0: _opening_total += u.ids.size()
 	if stage in [3,4,5]: game.tower.neighbors.rates.debris = .40
+	if career and stage==5:
+		# The contract now covers both wings. Scale indirect damage to the
+		# increased volume, while a direct or ricochet hit still costs full price.
+		game.tower.neighbors.rates.collapse = .46
+		game.tower.neighbors.rates.debris = .21
 	if stage==3:
 		game.tower.neighbors.rates.bounce = .64
 	quiet = 0.
@@ -109,32 +150,41 @@ func begin(index: int, contracted := false, level_index := -1) -> void:
 	settling = false
 	credited = 0
 	reward = 0
-	var spec: Dictionary = game.firm.terms(job) if career else JOBS[job]
-	previous = game.firm.best[job] if career else proceeds[job]
+	invoice = {}
+	var spec: Dictionary
 	if stage>=0:
 		spec = Stages.terms(stage)
-		previous = game.desk.stages.best[stage]
+		previous = game.firm.invoices[stage] if career else game.desk.stages.best[stage]
+	else:
+		spec = game.firm.terms(job) if career else JOBS[job]
+		previous = game.firm.best[job] if career else proceeds[job]
 	company_cash = game.firm.cash if career else int(proceeds.reduce(func(a,b): return a+b,0))
 	finished = game.firm.count_done() if career else JOBS.size()-proceeds.count(0)
-	blast = game.firm.blast_radius(game.firm.levels[0] if career else 1)
-	# The unlimited opening tool makes a local hole. Campaign
-	# equipment and the multi-site stress test keep their own ranges.
+	# Each site keeps its own baseline. A rental has the same handling as
+	# first-level equipment. Only upgrades change the tool's effect.
+	blast = game.firm.blast_radius(1)
 	if stage==0: blast = 5.2
 	if stage in [2,3,4,5]: blast = 3.45
+	if career: blast += game.firm.blast_radius(game.firm.levels[0])-game.firm.blast_radius(1)
 	game.cannon.charge_seconds = game.firm.charge_seconds(game.firm.levels[2] if career else 1)
 	state = "active"
 	time = spec.seconds
 	stock = spec.stock.duplicate()
+	if career and stage>=0:
+		if game.firm.facilities[0]: time += 15.
+		if stock[1]>0: stock[1] += maxi(0,game.firm.levels[1]-1)
 	tool = Firm.TOOLS[job]
 	paid = 0
 	cash = 0
 	fine = 0
 	started = false
+	public_claims = 0
+	affected = 0
 	uses = 0
 	info = ""
 	info_time = 0.
 	fade = 0.
-	wait_left = 0.
+	inspection_elapsed = 0.
 	path.clear()
 	stroke = {}
 	expenses = 0
@@ -158,12 +208,14 @@ func begin(index: int, contracted := false, level_index := -1) -> void:
 	if job>=2: game.cannon.wide_camera()
 	if game.tower.plan: game.tower.plan.start(game)
 	game._view()
+	game.renewal.start_work(stage if career else -1)
 	hud.visible = true
 	visible = true
 	refresh()
 	queue_redraw()
 
 func leave() -> void:
+	game.renewal.end_work()
 	game.cannon.clear(false)
 	charges = null
 	active = false
@@ -196,7 +248,7 @@ func command(key: String) -> void:
 			return
 		if key in ["reset","trial"]:
 			var drawing := (plan.marked if plan.editing else plan.drawing).duplicate()
-			game._reset(true,stage)
+			game.reset_stage(stage)
 			game.start_stage(stage)
 			charges.marked.assign(drawing)
 			charges.tick(self,0.)
@@ -206,6 +258,9 @@ func command(key: String) -> void:
 			if key=="camera": plan.camera(game)
 			return
 	if stage>=0:
+		if career and key=="next":
+			if state=="won": game.open_stages(mini(stage+1,Stages.NAMES.size()-1))
+			return
 		if key=="desk" or (key=="next" and stage==Stages.NAMES.size()-1):
 			game.open_stages(stage)
 			return
@@ -213,7 +268,7 @@ func command(key: String) -> void:
 		if key in ["next","reset"]:
 			if key=="next" and state!="won": return
 			var go := stage+int(key=="next")
-			game._reset(go>=3,go if go>=6 else -1)
+			game.reset_stage(go)
 			game.start_stage(go)
 			return
 	if key in ["desk","upgrade"] or (career and key=="next"):
@@ -275,6 +330,7 @@ func _qualifies() -> bool:
 
 func _remark() -> String:
 	if state=="won":
+		if career and stage>=0: return game.desk.stages.OUTCOMES[stage]
 		if village and fine>0: return "拆一栋，顺手给隔壁整了个外立面。"
 		if fine>0: return "这回店租归咱们交。"
 		if career and game.firm.batch%2==0: return Firm.RUSH_QUIPS[job]
@@ -296,11 +352,13 @@ func refresh() -> void:
 		"partial":game.tower.releases>0 and game.tower.fixed!=null,"released":game.tower.fixed==null,"started":started,"notice":notice,
 		"banks":game.tower.rebound_shots.size(),"challenge":_challenge(),"job":job,"gross":paid,"costs":game.tower.neighbors.costs if village else {},
 		"title":Stages.NAMES[stage] if stage>=0 else JOBS[job].title,"goal":JOBS[job].goal,"cash":cash,
-		"career":career,"credited":credited,"best":previous,"settling":settling,
+		"career":career,"invoice":invoice,"credited":credited,"best":previous,"settling":settling,
+		"public_claims":public_claims,"affected":affected,
+		"clearance":clearance,"target_clearance":target_clearance,
 		"quip":_remark(),"reward":reward,
 		"objective":game.firm.objective(job),
 		"fine":fine,"seconds":ceili(time),"tool":tool,"stock":stock,"state":state,
-		"message":info,"bonus":ceili(time)*10 if state=="won" else 0,
+		"message":info,"bonus":ceili(time)*10 if state=="won" and stage<6 else 0,
 		"slow":game.slow,"frame":game.tower.frame_only,
 		"placed":game.cannon.deployed,"charging":game.cannon.charging,"power":game.cannon.power,
 		"angle":roundi(rad_to_deg(asin(game.cannon.direction.y))),
@@ -422,17 +480,94 @@ static func opening_value(area: float,cut: Vector2,cleared_m2: float,salvage: in
 	var advance: float = raw/sqrt(1.+pow(raw/allowance,2.))
 	return floori(strip+advance+CLEARANCE_PER_M2*cleared_m2)+mini(salvage,CLEANUP_LIMIT)
 
+static func balance_value(area: float,cut: Vector2,removed: float,total: float) -> int:
+	var goal: float = JOBS[0].goal
+	var strip := minf(goal*.03,area*STRIP_RATE)
+	var advance := strip+minf(goal*.10,cut.dot(Vector2(POST_RATE,SLAB_RATE)))
+	# The buyer needs half the floor area cleared. Additional work is
+	# paid at salvage rates. No reward depends on where the tool hit.
+	var share := clampf(removed/maxf(total,1.),0.,1.)
+	var clearance_fee := CLEARANCE_BID*minf(1.,2.*share)+(OFFICE_BID-CLEARANCE_BID)*maxf(0.,2.*share-1.)
+	# Recover the advance gradually. Even a small secondary collapse pays
+	# immediately, and nothing is counted twice on the completed job.
+	return floori(clearance_fee+maxf(0.,advance-.35*clearance_fee))
+
+func _start_balance_survey() -> void:
+	var tw: Structure = game.tower
+	balance_total_m2 = 0.
+	balance_landed_m2 = 0.
+	balance_work_m2 = 0.
+	_surface_m2.resize(tw.floors.size())
+	_surface_m2.fill(0.)
+	_seat_time.resize(tw.floors.size())
+	_seat_time.fill(-SURVEY_PERIOD)
+	_certified.resize(tw.floors.size())
+	_certified.fill(0)
+	_touching.resize(tw.floors.size())
+	for u in tw.units:
+		for id in u.ids:
+			var slab := tw.floors[id]
+			if not slab or not slab.alive or _surface_m2[id]>0.: continue
+			_surface_m2[id] = slab.size.x*slab.size.z
+			balance_total_m2 += _surface_m2[id]
+
+func _balance_survey() -> void:
+	# Bill the same original floor once, even if new fracture islands take
+	# over its geometry. Airborne and hanging slabs only earn their true
+	# material loss. Accept the remaining area after a sustained low seat.
+	var tw: Structure = game.tower
+	if not started or tw._task>=0: return
+	_touching.fill(0)
+	for group in tw.clusters:
+		if group==tw.fixed: continue
+		for deck in group.physical():
+			var body := deck.body as ContactBody
+			if not body: continue
+			if not body.sleeping:
+				if not body.bearing or body.linear_velocity.length_squared()>1. or body.angular_velocity.length_squared()>.04: continue
+			for u in deck.units:
+				if u.retired: continue
+				var pose := u.motion
+				for id in u.ids:
+					if _certified[id] or not _surface_m2[id]: continue
+					var original := tw.floors[id].pos
+					var height := (pose*original).y
+					if original.y-height>2.6 and height>=-.5 and height<maxf(2.*Structure.H,original.y*.42):
+						_touching[id] = 1
+	var complete := 0.
+	var seated := 0.
+	for id in _surface_m2.size():
+		var area := _surface_m2[id]
+		if area<=0.: continue
+		var slab := tw.floors[id]
+		if not _certified[id]:
+			# The first contact starts the clock at zero.
+			_seat_time[id] = _seat_time[id]+SURVEY_PERIOD if _touching[id] else -SURVEY_PERIOD
+			if _seat_time[id]>=BEARING_TIME: _certified[id] = 1
+		if _certified[id]:
+			seated += area
+			complete += area
+		elif not slab.alive or tw.unit_of[id].retired:
+			complete += area
+		else:
+			complete += area*clampf(1.-slab.fraction,0.,1.)
+	balance_work_m2 = complete
+	balance_landed_m2 = seated
+	clearance = floori(100.*complete/maxf(1.,balance_total_m2))
+
 func _cut(at: Vector3,normal: Vector3,radius: float,drilling: bool,loose := false) -> bool:
-	var previous_splits: int = game.tower.pile.recovered if loose else 0
+	var previous_splits: int = game.tower.pile.recovered if stage==0 else 0
 	var previous_volume: float = game.tower.cut_volume
-	if not game.tower.detonate(at,normal,radius): return false
+	if not game.tower.detonate(at,normal,radius,stage==0 and not drilling and not career,drilling and stage==1): return false
+	if not drilling: game.renewal.hazard(at,radius)
 	if stage==0 and game.tower._task>=0:
 		# The worker updates the cut objects. The queue itself is cleared
 		# before completed, so retain only a shallow copy until publication.
 		game.tower.completed.connect(_measure_cut.bind(charges,previous_volume,game.tower._edits.duplicate()),CONNECT_ONE_SHOT)
-	if loose and stage==0:
+	if stage==0:
 		# Only a new split during this exact tool use pays. Simply waking a
 		# settled piece, automatic contacts and old demolition earn nothing.
+		# A charge on a fallen panel may split a neighbouring rubble block.
 		cleanup = mini(CLEANUP_LIMIT,cleanup+(game.tower.pile.recovered-previous_splits)*RECOVERY_RATE)
 	if drilling:
 		game.fx.crush(at,normal,.41)
@@ -448,14 +583,17 @@ func _end(result: String,reason: String) -> void:
 	game.cannon.cancel()
 	settling = false
 	if result=="won":
-		var amount := cash+ceili(time)*10
-		if career:
+		var amount: int = game.tower.plan.cost if stage>=6 else cash+ceili(time)*10
+		if career and stage>=0:
+			invoice = game.firm.invoice(stage,amount)
+			credited = invoice.credit
+			company_cash = game.firm.cash
+		elif career:
 			reward = game.firm.premium(job) if _qualifies() else 0
 			credited = game.firm.settle(job,amount+reward)
 			company_cash = game.firm.cash
 			finished = game.firm.count_done()
 		elif stage>=0:
-			if stage>=6: amount = game.tower.plan.cost
 			game.desk.stages.record(stage,amount)
 			credited = amount
 		elif amount>previous:
@@ -497,7 +635,27 @@ func damaged(event: Dictionary) -> void:
 			if claims[i].cost*(1.5-claims[i].age)<claims[least].cost*(1.5-claims[least].age): least = i
 		claims.remove_at(least)
 
+func _survey() -> void:
+	if not target_clearance or not started or game.tower._task>=0: return
+	var left := 0.
+	var tw = game.tower
+	for u in tw.units:
+		if u.retired or (stage==1 and u.level==0): continue
+		var pose: Transform3D = u.motion
+		for id in u.ids:
+			var floor_part = tw.floors[id]
+			if not floor_part or not floor_part.alive: continue
+			var original: Vector3 = floor_part.pos
+			var here := pose*original
+			var drop := original.y-here.y
+			# Credit a floor once it is physically cut or has come down to the
+			# debris bed. A detached storey still in the air is not a cleared lot.
+			var fallen := drop>2.6 and here.y<maxf(7.2,original.y*.42)
+			if not fallen: left += floor_part.fraction
+	clearance = clampi(floori(100.*(1.-left/maxf(_opening_total,1.))),0,100)
+
 func _enough_removed() -> bool:
+	if target_clearance: return clearance>=target_clearance
 	return game.tower.crushed_units>=Firm.required_units(stage)
 
 func _challenge() -> String:
@@ -517,7 +675,7 @@ func _inspection(dt: float) -> void:
 		var cleared: bool = enough and tower.clusters.is_empty()
 		var need: int = JOBS[job].goal-cash
 		var recoverable: bool = need<=CLEANUP_LIMIT-cleanup and cleanup<CLEANUP_LIMIT
-		if not settling and (time<=0. or need<=0 or (cleared and (not salvaging or not recoverable))):
+		if not settling and (time<=0. or (need<=0 and enough) or (cleared and (not salvaging or not recoverable))):
 			settling = true
 			game.cannon.cancel()
 			hud_time = 0.
@@ -527,7 +685,7 @@ func _inspection(dt: float) -> void:
 			return
 		quiet += dt
 		if quiet<.82: return
-		if cash>=JOBS[job].goal:
+		if enough and cash>=JOBS[job].goal:
 			_end("won","净收入达标")
 		elif time<=0. or (cleared and not recoverable):
 			_end("lost","时间到" if time<=0. else "邻损扣款后，净收入不足")
@@ -565,6 +723,44 @@ func _inspection(dt: float) -> void:
 	else:
 		_end("lost","邻损扣款后，净收入不足" if fine>0 else "拆除收入未达标")
 
+func _office_inspection(dt: float) -> void:
+	# Finish accepted tool commands before closing the ledger. Unlike a
+	# shared street, the office has no pending claims against neighbours.
+	if path: return
+	if stage==0 and not career and OFFICE_BID-expenses<JOBS[job].goal:
+		_end("lost","费用过高，全部清场也无法达标")
+		return
+	var reached: bool = clearance>=target_clearance and cash>=JOBS[job].goal
+	var expired := time<=0.
+	var empty := stock.count(0)==stock.size()
+	if not settling:
+		if not (reached or expired or empty): return
+		settling = true
+		stroke = {}
+		game.cannon.cancel()
+		hud_time = 0.
+	inspection_elapsed += dt
+	# This limits the scoring window, never the lifetime of a body. The
+	# player can keep watching the simulation or inspect the site afterwards.
+	if inspection_elapsed<CHAIN_SECONDS:
+		# Leave the last paid action enough time to certify a seat even
+		# if the clock expired on the very first frame of contact.
+		if (stage==0 or (stage==2 and career)) and inspection_elapsed<BEARING_TIME+2.*SURVEY_PERIOD: return
+		# An expired, idle site has no final tool action to wait for.
+		if reached and inspection_elapsed<.45: return
+		if not reached and empty and not expired and inspection_elapsed<1.2: return
+		if game.cannon.balls or game.tower.impacts_pending() or game.tower.falling(): return
+		if stage==0 and game.tower.pile.structural: return
+		if empty and not reached:
+			for g in game.tower.clusters:
+				if g==game.tower.fixed: continue
+				for section in g.physical():
+					if section.body.linear_velocity.length_squared()>.25: return
+	if reached:
+		_end("won","委托金额已达标")
+	else:
+		_end("lost","施工时间已结束" if expired else ("工具耗尽，拆除率不足" if clearance<target_clearance else "工具耗尽，收入未达标"))
+
 func tick(dt: float) -> void:
 	if state!="active":
 		# The settlement fixes the cash award, but post-settlement physics
@@ -587,7 +783,8 @@ func tick(dt: float) -> void:
 		var at: Vector3 = path.pop_front()
 		_cut(at,game.cam.global_basis.z,BIT,true)
 		delay = .085
-	if started and not settling: time = maxf(time-dt/Engine.time_scale,0.)
+	var earning: bool = not village and cash<JOBS[job].goal
+	if started and (not settling or earning): time = maxf(time-dt/Engine.time_scale,0.)
 	if stage>=6:
 		var plan = game.tower.plan
 		plan.tick(self,dt)
@@ -602,16 +799,37 @@ func tick(dt: float) -> void:
 		if time>0. and stock[2]!=0: game.cannon.update_preview(dt)
 		else: game.cannon.cancel()
 	var gross := floori(game.tower.salvage+.00001)
-	if stage==0:
-		gross = opening_value(facade_area,concrete_cut,game.tower.cleared_bay_area,cleanup)
-	elif stage==2:
-		# The training contract pays for clearing a section even when a
-		# chain of impacts finishes it without another direct cut.
-		gross += game.tower.crushed_units*48
+	if target_clearance:
+		_survey_in -= dt
+		if _survey_in<=0. or settling:
+			_survey_in = .08
+			_survey()
+	if stage==0 or (career and stage==2):
+		_survey_in -= dt
+		if _survey_in<=0.:
+			_survey_in = SURVEY_PERIOD
+			_balance_survey()
+		if career:
+			# The same tool works throughout. Pay for destroyed slab area
+			# and settled floors, never for velocity or mere detachment.
+			var floor_share := balance_work_m2/maxf(1.,balance_total_m2)
+			var contract: float = JOBS[job].goal
+			var strip := minf(contract*.08,facade_area*STRIP_RATE if stage==0 else game.tower.projectile_volume*6.)
+			gross = roundi(contract*1.34*floor_share+strip)+cleanup
+		else:
+			gross = balance_value(facade_area,concrete_cut,balance_work_m2,balance_total_m2)
+	elif job==2:
+		# Pay the higher of normal salvage and the applicable rate for new
+		# material actually cut by steel balls. A ricochet can cut twice,
+		# a miss or a reflection off steel earns nothing. The training ball
+		# has a smaller cutting radius than the contractor's equipment.
+		var rate := STREET_RATE if stage==2 else CONTRACT_BALL_RATE
+		gross = maxi(gross,floori(game.tower.projectile_volume*rate))
+		if stage==2: gross += game.tower.crushed_units*48
 	elif stage==3:
 		# Material credit is an advance on a retired unit, never a second
 		# payment. Work on standing sections still earns after a first fall.
-		work_credit = maxi(work_credit,mini(2100,floori(game.tower.cut_volume*124.)))
+		work_credit = maxi(work_credit,mini(2100,floori(game.tower.cut_volume*STREET_RATE)))
 		if salvaging:
 			cleanup = mini(CLEANUP_LIMIT,(game.tower.pile.recovered-recovery_start)*40)
 		var cleared_value: int = game.tower.crushed_units*230 + mini(1420,floori(game.tower.cut_volume*72.))
@@ -619,51 +837,29 @@ func tick(dt: float) -> void:
 	elif village:
 		work_credit = maxi(work_credit,mini(1160,roundi(game.tower.lost_support*180.)))
 		gross = maxi(work_credit,game.tower.crushed_units*280)+mini(1420,floori(gross*.39))
+	if target_clearance and stage==1:
+		# Give each newly cleared section a share of the contract. Surface
+		# work is useful but cannot exhaust the budget on a standing tower.
+		var goal: int = JOBS[job].goal
+		var cutting := mini(floori(goal*.32),gross)
+		var released := floori(goal*.73*clearance/target_clearance)
+		gross = cutting+released+mini(300,cleanup)
 	if gross!=paid or cash!=gross-fine-expenses:
 		var change := gross-fine-expenses-cash
+		# A final shot can keep earning while the structure comes down.
+		# Allow the chain to finish until income stops or the target is met.
+		# Once reached, later credits cannot extend the five-second window.
+		if settling and earning and change>0 and (stage!=0 or career): inspection_elapsed = 0.
 		paid = gross
 		cash += change
 		if change!=0:
 			flare = "%+d"%change
 			fade = .88
 		hud_time = 0.
-	if charges.busy():
-		queue_redraw()
-		return
-	if village:
-		_inspection(dt)
+	if not charges.busy():
+		if village: _inspection(dt)
+		else: _office_inspection(dt)
 		if state!="active": return
-	elif cash>=JOBS[job].goal and path.is_empty():
-		# Freeze the bonus on reaching target. Keep counting secondary impacts
-		# until the fall settles. The receipt must not hide the actual collapse.
-		if not settling:
-			settling = true
-			stroke = {}
-			wait_left = 0.
-			game.cannon.cancel()
-			hud_time = 0.
-		wait_left += dt
-		if stage==0 and not game.tower.pile.structural.is_empty(): return
-		if wait_left>=.45 and game.cannon.balls.is_empty() and not game.tower.impacts_pending() and not game.tower.falling():
-			_end("won","委托金额已达标")
-			return
-	elif path.is_empty() and not game.tower.impacts_pending():
-		if time<=0. and not game.tower.falling() and game.cannon.balls.is_empty():
-			_end("lost","施工时间已结束")
-			return
-		if stock.count(0)==stock.size() and (tool!=2 or game.cannon.balls.is_empty()):
-			wait_left += dt
-			var moving := false
-			for g in game.tower.clusters:
-				if g==game.tower.fixed: continue
-				for floor_group in g.physical():
-					if floor_group.body.linear_velocity.length_squared()>.25:
-						moving = true
-						break
-				if moving: break
-			if wait_left>1.2 and not moving and not game.tower.falling():
-				_end("lost","工具耗尽，收入未达标")
-				return
 	if hud_time<=0.:
 		hud_time = .022 if game.cannon.charging else .08
 		refresh()

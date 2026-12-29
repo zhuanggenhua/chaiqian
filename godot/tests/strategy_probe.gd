@@ -2,7 +2,7 @@ extends "res://tests/arcade_flow.gd"
 ## Compare equal opportunity budgets in the first office contract.
 ## --headless --path godot --fixed-fps 90 --script res://tests/strategy_probe.gd
 ## -- --no-mcp --strategy=repeat  (or spread / mixed) [--slots=8] [--watch=8]
-## Charges are free on this contract. A skipped slot is never a paid use.
+## A skipped slot is free. Fired charges use the ordinary challenge tariff.
 const ROUTES := {
 	"repeat":[Vector2(-2,5.24)],
 	"spread":[Vector2(-2,5.24),Vector2(-9.2,5.24),Vector2(3.25,5.24),Vector2(9.45,5.24)],
@@ -94,6 +94,7 @@ func _report(n: int,result: String) -> void:
 		row["xyz"] = [snappedf(mounted_at.x,.01),snappedf(mounted_at.y,.01),snappedf(mounted_at.z,.01)]
 	print("STRATEGY ",JSON.stringify(row))
 	last_cash = job.cash
+	check(job.expenses==job.uses*job.Plan.CHARGE and job.paid-job.expenses==job.cash,"Only ignited charges cost money")
 	check(job.uses<=n and tower.escaped_units==0,"Invalid budget or escaped unit")
 	if job.state=="won": check(job.cash>=job.JOBS[0].goal and job.credited>=job.cash,"Unpaid win")
 

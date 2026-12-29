@@ -108,6 +108,10 @@ struct SupportSweep {
     // XZ of the same pressure centre used for radii, in material space.
     // Y stores the surviving area. An absent row has no attachment.
     V bearing_origin[256]{};
+    // Unit centre of mass relative to its material pivot. Only populated
+    // for single-cell diaphragms that submit an actual mass distribution.
+    V gravity_arm[256]{};
+    bool has_centroid[256]{};
     bool air_centroid=[]{
         const auto *s=std::getenv("CQ_AIR_CENTROID");
         return s && s[0]=='1';

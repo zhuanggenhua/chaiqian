@@ -1,0 +1,18 @@
+#!/usr/bin/env python
+Import("env")
+Import("env_modules")
+
+# Match the *engine's* Jolt headers and compilation ABI. Do not link the
+# independent fixture runner's libJolt into the engine.
+office = env_modules.Clone()
+office.Prepend(CPPPATH=["#thirdparty/jolt_physics/"])
+if env["platform"] == "web" and env["wasm_simd"]:
+    office.Append(CCFLAGS=["-msse4.2"])
+if env.dev_build:
+    office.Append(CPPDEFINES=["JPH_ENABLE_ASSERTS"])
+if env.editor_build:
+    office.Append(CPPDEFINES=["JPH_DEBUG_RENDERER"])
+if env["precision"] == "double":
+    office.Append(CPPDEFINES=["JPH_DOUBLE_PRECISION"])
+office.add_source_files(env.modules_sources, "register_types.cpp")
+office.add_source_files(env.modules_sources, "office_jolt.cpp")

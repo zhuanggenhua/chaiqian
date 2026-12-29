@@ -47,7 +47,7 @@ void sync_fits(Kernel &kernel,V *p,int n) {
             if(requested<0)return;
             auto &rows=kernel.proxy_rows;
             kernel.refit(rows.data(),int(rows.size()));
-            submit_rows(&rid,cmd[2],rows.data());
+            if(!batch_rows(&rid,cmd[2],rows.data()))submit_rows(&rid,cmd[2],rows.data());
             p->x+=rows[0].x;
             p->y+=float(requested)-rows[0].x;
             j+=3+int(cmd->x);

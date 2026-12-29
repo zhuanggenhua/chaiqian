@@ -21,7 +21,8 @@ struct Bind {
     }
 };
 Bind transform,submit,capacity,position,sleeping,linear,angular,upload;
-Bind set_local,set_drive,set_mask,set_velocity,set_spin;
+Bind set_local,set_drive,set_mask,set_velocity,set_spin,set_contacts;
+Bind material_mass;
 Bind direct_pose,direct_spin,direct_sleep,set_world,ignore_change;
 bool snapshot_available(){
     return direct_pose.fn && direct_spin.fn && direct_sleep.fn && set_world.fn && ignore_change.fn && transform.fn;
@@ -30,6 +31,8 @@ void init(){
     set_local.load("Node3D","set_transform",2952846383LL);
     set_drive.load("RigidBody3D","set_use_custom_integrator",2586408642LL);
     set_mask.load("CollisionObject3D","set_collision_mask",1286410249LL);
+    set_contacts.load("RigidBody3D","set_max_contacts_reported",1286410249LL);
+    material_mass.load("RigidBody3D","get_mass",1740695150LL);
     set_velocity.load("RigidBody3D","set_linear_velocity",3460891852LL);
     set_spin.load("RigidBody3D","set_angular_velocity",3460891852LL);
     direct_pose.load("PhysicsDirectBodyState3D","get_transform",3229777777LL);
@@ -65,7 +68,9 @@ void release(V *p,int n){
         if(!body[i])return;
     }
     const GDExtensionBool off=0;
-    const int64_t mask=1;
+    // The script owns the layer contract. All decks in this packet
+    // belong to the same tower, including a mix of stock and cut units.
+    const int64_t mask=p->z==5.f?5:1;
     for(int i=0;i<count;++i){
         auto b=body[i];
         auto r=p+1+7*i;
@@ -136,12 +141,58 @@ void snapshot(Kernel &k,void *state,uint64_t id,V velocity){
 // Process births, wakes, probe cooldowns and retirement in one call.
 // RigidBody3D getters below read the just-synced Node cache. Querying
 // PhysicsServer for each RID here would serialize the command queue.
+inline bool report_capacity(uint64_t id,int64_t count){
+    void *b=set_contacts.find(id);
+    if(!b)return false;
+    const void *args[]={&count};
+    ObjectMethodBindPtrcall(set_contacts.fn,b,args,nullptr);
+    return true;
+}
+inline void rearm(Kernel &k,uint64_t id){
+    auto it=k.reduced.find(id);
+    if(it!=k.reduced.end() && report_capacity(id,it->second))k.reduced.erase(it);
+}
 void active(Kernel &k,V *p,int n) {
     if(n==3 && p[0].z<0){
         auto id=key(p[1]);
         auto op=p[0].z;
         p[0]={};
         if(op==-3){p[0]={float(snapshot_available()),float(k.loose_states.size()),0};return;}
+        if(op==-8){p[0]={float(k.reduced.size()),float(k.reciprocal_count),float(k.rocks.size())};return;}
+        if(op==-9){
+            k.bed_fraction=p[2].x;
+            p[0].x=float(material_mass.fn!=nullptr);
+            return;
+        }
+        if(op==-10){
+            k.bed_impulse_scale.erase(id);
+            k.bed_load.erase(id);
+            for(auto &a:k.rocks)if(a.id==id){a.overburden=0;break;}
+            return;
+        }
+        if(op==-12){
+            // A swept contact is valid for exactly one solve. Force a
+            // manifold refresh even if the actual load equals the forecast.
+            for(auto &a:k.rocks)if(a.id==id){
+                if(a.overburden!=0 || !(p[2].x>0 && p[2].x<1))return;
+                a.overburden=-1;
+                k.bed_impulse_scale[id]=p[2].x;
+                rearm(k,id);
+                p[0].x=1;
+                break;
+            }
+            return;
+        }
+        if(op==-11){
+            if(p[2].x>0 && p[2].x<1)k.bed_impulse_scale[id]=p[2].x;
+            else k.bed_impulse_scale.erase(id);
+            return;
+        }
+        if(op==-7 || op==-13){
+            rearm(k,id);
+            for(auto &a:k.rocks)if(a.id==id){a.still=0;break;}
+            if(op==-13)return; // Probe, not an external kick. Keep its incident state.
+        }
         if(op==-4){
             k.lazy_pile=snapshot_available() && set_local.fn;
             k.pile_origin=p[2];p[0].x=float(k.lazy_pile);
@@ -178,10 +229,15 @@ void active(Kernel &k,V *p,int n) {
     for(int j=0;j<edits;j++){
         auto id=key(p[1+2*j]);
         V cmd=p[2+2*j];
-        if(cmd.x>0) {live.push_back({id,cmd.x,0,0,0,cmd.y});continue;}
+        if(cmd.x>0) {live.push_back({id,cmd.x,0,0,0,cmd.y,int(cmd.z)});continue;}
         auto it=std::find_if(live.begin(),live.end(),[&](auto &a){return a.id==id;});
         if(it==live.end())continue;
-        if(cmd.x<0)live.erase(it);
+        if(cmd.x<0){
+            k.reduced.erase(id);
+            k.bed_impulse_scale.erase(id);
+            k.bed_load.erase(id);
+            live.erase(it);
+        }
         else if(cmd.y>0)it->hot=max(it->hot,double(cmd.y));
         else it->quiet=cmd.z;
     }
@@ -191,11 +247,13 @@ void active(Kernel &k,V *p,int n) {
     for(int i=int(live.size())-1;i>=0;i--){
         auto &a=live[i];
         auto sample=k.loose_states.find(a.id);
-        V pos{};
+        V pos{},v{},w{};
         bool quiet=false,asleep=false;
+        bool external=false;
         a.age+=dt;
         if(sample!=k.loose_states.end()){
             auto &s=sample->second;
+            v=s.v;w=s.w;external=s.external;
             if(a.mass>0)s.publish(a.mass,float(dt));
             pos=s.pose[3];asleep=s.asleep;
             quiet=asleep || (a.age>.38 && s.v.dot(s.v)<.058f && s.w.dot(s.w)<.042f);
@@ -206,22 +264,43 @@ void active(Kernel &k,V *p,int n) {
             ObjectMethodBindPtrcall(position.fn,b,nullptr,&pos);
             ObjectMethodBindPtrcall(sleeping.fn,b,nullptr,&sleeping_now);
             quiet=asleep=sleeping_now;
-            if(!quiet && a.age>.38) {
-                V v,w;
+            if(!quiet && (a.age>.38 || a.reports)) {
                 ObjectMethodBindPtrcall(linear.fn,b,nullptr,&v);
-                if(v.dot(v)<.058f){
+                if(a.reports || v.dot(v)<.058f){
                     ObjectMethodBindPtrcall(angular.fn,b,nullptr,&w);
-                    quiet=w.dot(w)<.042f;
+                    quiet=a.age>.38 && v.dot(v)<.058f && w.dot(w)<.042f;
                 }
             }
+        }
+        float update=0;
+        if(k.bed_fraction>0 && a.mass>0){
+            auto load=k.bed_load.find(a.id);
+            float target=load==k.bed_load.end()?0:load->second;
+            if(target<=a.mass || external)target=0;
+            if(target!=a.overburden && (!asleep || a.overburden<0)){
+                a.overburden=target;
+                if(target==0)k.bed_impulse_scale.erase(a.id);
+                update=2.f+target;
+            }
+        }
+        if(a.reports){
+            // Include tangential speed at the furthest occupied point.
+            // Two unreported bodies cannot close faster than 1.1 m/s
+            // before external forces (vs 1.5 m/s minimum sampled hit).
+            float edge=v.len()+a.reach*w.len();
+            a.still=!external && edge<.30f ? a.still+float(dt) : 0.f;
+            if(external || edge>.55f || a.overburden>0)rearm(k,a.id);
+            else if(a.still>.30f && !k.reduced.count(a.id) && report_capacity(a.id,0))
+                k.reduced[a.id]=a.reports;
         }
         if(pos.y< -4.f){p[++count]={float(i),-1,0};continue;}
         ceiling=max(ceiling,pos.y+a.reach);
         a.quiet=quiet?a.quiet+dt:0;
         bool probe=quiet && ((asleep && a.quiet>=0)||a.quiet>.46);
-        if(a.hot>0 || probe)p[++count]={float(i),float(probe),float(a.age)};
+        if(a.hot>0 || probe || update>0)p[++count]={float(i),update>0?update:float(probe),float(a.age)};
         a.hot=max(0.,a.hot-dt*28.);
     }
+    k.bed_load.clear();
     p[0]={float(count),ceiling,float(live.size())};
 }
 // Godot MultiMesh 3D format, row-major 3x4 followed by custom RGBA.

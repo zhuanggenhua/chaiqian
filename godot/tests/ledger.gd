@@ -24,29 +24,123 @@ func check_legacy(path: String) -> void:
 	check(company.current()==3 and not company.next_batch(),"Legacy company still owes the village job")
 	check(company.accept(3) and company.ready(3),"Legacy cannon works at the new site")
 	var record: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(path))
-	check(record.v==2 and record.best.size()==4,"Write upgraded record")
+	# JSON tables are decoded as floats. Check the raw shape here, then
+	# verify the restored integer balances after opening the file again.
+	check(record.v==Firm.VERSION and record.best.size()==4 and record.invoices.size()==8,"Write upgraded record")
 	var reopened := Firm.new()
 	reopened.open(path)
 	check(reopened.warning.is_empty() and reopened.ready(3) and reopened.cash==company.cash and reopened.best==company.best,"Restore village after migration")
+	check(reopened.invoices.count(0)==8 and reopened.facilities==[false,false],"Legacy company has no campaign payments")
+	# The four-contract version allowed the cannon to be bought before
+	# the drill. Neither an unpaid job nor these holes count as campaign wins.
+	file = FileAccess.open(path,FileAccess.WRITE)
+	file.store_string(JSON.stringify({"v":2,"levels":[2,0,1],"best":[5100,0,4200,3600],"signed":1,"batch":1,"archive":0}))
+	file.close()
+	company = Firm.new()
+	company.open(path)
+	check(company.warning.is_empty() and company.signed_job==1 and company.cash==10150,"Read v2 out-of-order invoices")
+	check(company.pending()==0 and company.facilities==[false,false] and company.rent(0)==0,"v2 has no campaign income or facilities")
+	check(company.invoice(0,5100).credit==5100 and company.signed_job==1,"Campaign settlement preserves the signed tender")
+	reopened = Firm.new()
+	reopened.open(path)
+	check(reopened.cash==15250 and reopened.best==[5100,0,4200,3600] and reopened.pending()==1,"Reopen v2 migration with no double payment")
+	check(reopened.signed_job==1 and not reopened.ready(1) and reopened.buy(1) and reopened.ready(1),"Continue signed tender after v2 migration")
 	# Do not reinterpret a newer or malformed save as a valid older company.
-	for version in [1,1.5,3]:
+	for version in [1,1.5,Firm.VERSION+1]:
 		record.v = version
-		var invalid := JSON.stringify(record)
-		file = FileAccess.open(path,FileAccess.WRITE)
-		file.store_string(invalid)
-		file.close()
-		reopened = Firm.new()
-		reopened.open(path)
-		reopened.accept(0)
-		check(not reopened.warning.is_empty() and FileAccess.get_file_as_string(path)==invalid,"Preserve incompatible save v%s"%version)
+		check_invalid(path,record,"version %s"%version)
+	record.v = Firm.VERSION
+	record.invoices[1] = 1600
+	check_invalid(path,record,"skipped campaign invoice")
+	record.invoices[1] = 0
+	record.facilities[1] = true
+	check_invalid(path,record,"premature facility")
+	record.facilities[1] = 1
+	check_invalid(path,record,"non-boolean facility")
+	record.erase("invoices")
+	check_invalid(path,record,"missing campaign ledger")
+
+func check_invalid(path: String,record: Dictionary,label: String) -> void:
+	var invalid := JSON.stringify(record)
+	var file := FileAccess.open(path,FileAccess.WRITE)
+	file.store_string(invalid)
+	file.close()
+	var company := Firm.new()
+	company.open(path)
+	company.accept(0)
+	company.invoice(0,5100)
+	check(not company.warning.is_empty() and FileAccess.get_file_as_string(path)==invalid,"Preserve incompatible save: "+label)
+
+func check_campaign(path: String) -> void:
+	var company := Firm.new()
+	company.path = path
+	check(company.pending()==0 and company.available(0) and not company.available(1),"Only the first job opens")
+	check(not company.available(-1) and not company.available(8),"Invalid stage never opens")
+	check(not company.build(0) and not company.build(1) and not company.buy(1),"No advance purchases")
+	check(company.equipment_available(0) and not company.equipment_available(2),"Only the first tool is sold initially")
+	check(company.rent(0)==240 and company.rent(1)==480 and company.rent(7)==750,"Only primary equipment is rented")
+	check(company.invoice(1,1800).credit==0 and company.invoice(0,5099).credit==0 and company.cash==Firm.START,"No skipped, short or prepaid invoices")
+	var bill := company.invoice(0,5100)
+	check(bill=={"gross":5100,"rent":240,"extra":0,"total":4860,"credit":4860} and company.cash==6660,"Rent deducted once")
+	check(company.pending()==1 and not company.available(2) and company.count_done()==0,"Campaign advances independently")
+	check(company.invoice(0,5100).credit==0 and company.cash==6660,"No repeat rent or payment")
+	check(company.build(0) and not company.build(0) and not company.build(1) and company.cash==4860,"Dispatch centre unlock and one purchase")
+	check(company.invoice(1,1550).credit==1070 and not company.build(1),"Rent drill without owning the blast tool")
+	check(company.invoice(2,4200).credit==3450 and company.cash==9380,"Rent cannon for the third job")
+	check(company.build(1) and not company.build(1) and company.cash==7380,"Sorting yard after the third acceptance")
+	bill = company.invoice(3,3609)
+	check(bill.extra==360 and bill.rent==750 and bill.credit==3219,"Round down gross premium before rent")
+	check(company.invoice(3,3600).credit==0 and company.invoices[3]==3219,"A worse replay cannot erase an invoice")
+	for index in [4,5]:
+		check(company.invoice(index,3600).credit==3210,"Advance through street challenges")
+	check(company.invoice(6,1201).credit==0 and not company.available(7),"Reject over-budget plan")
+	bill = company.invoice(6,1200)
+	check(bill.gross==4000 and bill.credit==3650 and company.pending()==7,"Budget job gives contractor fee")
+	bill = company.invoice(6,1001)
+	check(bill.gross==4199 and bill.extra==419 and bill.total==3868 and bill.credit==218,"Cheaper plan pays only improved value")
+	check(company.invoice(6,1150).credit==0 and company.invoice(7,1250).credit==3650,"Cost records prefer cheaper plans")
+	check(company.pending()==7 and company.invoices.count(0)==0,"Complete campaign stays on final job")
+	check(company.buy(2) and company.rent(7)==0 and company.invoice(7,1250).credit==750,"Owned cannon removes rent on replay")
+	check(not company.unlocked(2) and company.equipment_available(2),"Main campaign purchases independent of old tender locks")
+	var reopened := Firm.new()
+	reopened.open(path)
+	check(reopened.warning.is_empty() and reopened.invoices==company.invoices and reopened.pending()==7,"Campaign progress persists")
+	check(reopened.cash==company.cash and reopened.facilities==[true,true] and reopened.levels==[0,0,1],"Reconstruct both building costs, cannon purchase and rent")
+	check(reopened.invoice(7,1250).credit==0 and reopened.cash==company.cash,"Reload does not pay twice")
+	check(reopened.buy(0) and reopened.buy(1),"Share purchased tools with tenders")
+	for id in Firm.JOBS.size():
+		check(reopened.accept(id) and reopened.settle(id,Firm.JOBS[id].goal)==Firm.JOBS[id].goal,"Specialist tender still payable")
+	var balance := reopened.cash
+	check(reopened.next_batch() and reopened.cash==balance and reopened.invoices==company.invoices,"Batch only archives the four specialist jobs")
+	var final_company := Firm.new()
+	final_company.open(path)
+	check(final_company.cash==balance and final_company.batch==2 and final_company.invoices==company.invoices,"Retain campaign across archived batches")
+
+func check_low_funds(path: String) -> void:
+	var company := Firm.new()
+	company.path = path
+	check(company.buy(0) and company.rent(0)==0 and company.invoice(0,5100).credit==5100,"First machine may be owned")
+	check(company.buy(0) and company.buy(0) and company.buy(2) and company.cash==650,"No mandatory reserve on rental route")
+	check(not company.buy(1) and not company.build(0) and company.cash==650,"Reject unaffordable orders")
+	check(company.available(1) and company.rent(1)==480 and company.invoice(1,1550).credit==1070,"Keep playing without drill purchase")
+	var reopened := Firm.new()
+	reopened.open(path)
+	check(reopened.cash==1720 and reopened.pending()==2 and reopened.buy(1),"Recover purchasing power from a rented job")
 
 func _initialize() -> void:
 	var folder := OS.get_environment("TEMP")
 	if folder.is_empty(): folder = OS.get_environment("TMPDIR")
 	if folder.is_empty(): folder = "/tmp"
-	var path := folder.path_join("shunchai-%d-%d.json"%[OS.get_process_id(),Time.get_ticks_usec()])
+	var project := ProjectSettings.globalize_path("res://").simplify_path().trim_suffix("/").get_base_dir()
+	if OS.get_name()=="Windows": project = project.replace("\\","/").to_lower()
+	var output := folder.path_join("CodexTests/%s-%s/flow"%[project.get_file(),project.sha256_text().left(12)])
+	if DirAccess.make_dir_recursive_absolute(output)!=OK:
+		push_error("Cannot prepare ledger fixture directory")
+		quit(1)
+		return
+	var path := output.path_join("ledger.json")
 	var company := Firm.new()
-	company.open(path)
+	company.path = path
 	check(not company.accept(1) and not company.accept(3) and not company.buy(2),"Locked orders")
 	check(company.accept(0) and not company.ready(0),"Must equip the first job")
 	check(company.buy(0) and company.ready(0) and company.cash==1000,"First purchase")
@@ -81,6 +175,21 @@ func _initialize() -> void:
 	restored = Firm.new()
 	restored.open(path)
 	check(restored.cash==company.cash and restored.batch==2 and restored.levels==[2,2,3] and restored.ready(3) and restored.warning=="","Restore batch, levels and village")
+	var v3: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(path))
+	v3.v = 3
+	v3.erase("claims_paid")
+	var legacy := Firm.new()
+	check(legacy._restore(v3) and legacy.cash==company.cash and legacy.claims_paid==0,"v3 saves do not owe any claims")
+	legacy.path = path
+	var money := legacy.cash
+	check(legacy.compensate(350)==350 and legacy.cash==money-350,"Physical contact debits the live account")
+	var payout := Firm.new()
+	payout.open(path)
+	check(payout.cash==money-350 and payout.claims_paid==350 and payout.levels==company.levels,"Claim persists after reopening")
+	check(payout.compensate(money)==money-350 and payout.cash==0 and payout.compensate(350)==0,"Account does not overdraw")
+	check(payout.available(0) and payout.invoice(0,5100).credit>0,"A depleted firm can continue the main line")
+	check_campaign(path)
+	check_low_funds(path)
 	check_legacy(path)
 	var bad := FileAccess.open(path,FileAccess.WRITE)
 	bad.store_string("{")

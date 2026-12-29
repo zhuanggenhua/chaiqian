@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>南街办公楼 · 施工路线复盘</title>
+<style>
+*{box-sizing:border-box}body{margin:3vw;background:#101918;color:#eef2eb;font:16px/1.5 system-ui,sans-serif}
+main{max-width:1800px;margin:auto}h1{font-size:clamp(22px,2.5vw,36px);margin:.35em 0 .7em}
+header,nav,footer{display:flex;align-items:center;flex-wrap:wrap;gap:.55em}nav{margin-bottom:1.2em}
+button,select{font:inherit;cursor:pointer;color:inherit;background:#253332;border:1px solid #495853;border-radius:.45em;padding:.5em .85em}
+button:is(:hover,:focus),select:hover{border-color:#a8dbbd}#play,button[aria-pressed=true]{background:#9ae0be;color:#10211b}
+section{display:grid;grid-template-columns:1fr 1fr;gap:1.5vw}article{min-width:0}
+time{font:14px ui-monospace,monospace;margin-left:auto;color:#9ae0be}
+video{width:100%;aspect-ratio:16/9;background:black;display:block;margin:.55em 0}
+input{margin:.3em 0 .9em;accent-color:#9ae0be;width:100%}small{color:#b7c4c0}a{color:#a4d3c9}
+footer{border-top:1px solid #475953;padding:1em 0;margin-top:1.5em}p{max-width:72em}
+@media(max-width:840px){section{grid-template-columns:1fr;gap:1.5em}button,select{font-size:13px}}
+</style>
+<main>
+<small>南街办公楼　／　01</small>
+<h1>楼体失衡后，停手还是再拆？</h1>
+<nav><button id="play">一起播放</button><select aria-label="播放速度" id="speed"><option value="1">原速</option><option value=".5">半速</option><option value=".25">四分之一速</option></select></nav>
+<section></section>
+<p id="caption"></p>
+<footer><a href="Office-Balance.mp4">单侧施工</a> · <a href="Office-Balance-Base.mp4">低位施工</a> · <a href="rt_run.mp4">原版实玩 1</a> · <a href="rt_repeat.mp4">原版实玩 2</a></footer>
+<small>参考来自 <a href="https://poki.com/zh/g/rubble-trouble">Nitrome《Rubble Trouble》</a> 的两段实玩录像。南街为 Godot 正式版的输入回放。各片保留自己的时间轴，可分别拖动和逐帧查看。固定步长录制只用于观察动作。</small>
+</main>
+<template>
+<article>
+<header><b></b><time></time></header>
+<video muted playsinline controls preload="auto"></video>
+<input type="range" min="0" step=".001" aria-label="片段时间">
+<header><button>上一帧</button><button>下一帧</button><small></small></header>
+</article>
+</template>
+<script>
+const clips=[
+ ['rt_run.mp4','原版实玩 1',25],['rt_repeat.mp4','原版实玩 2',25],
+ ['Office-Balance-Base.mp4','南街 · 低位施工',30],['Office-Balance.mp4','南街 · 单侧施工',30]
+];
+const cuts=[
+ ['失衡',1,33.72,3,24.2,'看屋面和下方空隙。左侧楼体能摆回并重新搁住，右侧的上部逐渐扭转，随后分成多段。'],
+ ['回摆',1,38.5,2,33.9,'左侧回到接近水平，分数仍为 740。右侧宜用四分之一速看上部楼层的短暂反向转动。局部回摆幅度约 2°，随后继续失稳。'],
+ ['落稳',1,39.36,3,46.9,'注意右侧楼板重新搭在下层的位置。仍在原位的楼层不计清场，已经计过的楼板再次碎裂也不会重复入账。'],
+ ['低位和单侧',2,31,3,21.5,'对比同一栋楼的两种施工顺序。停手后留意净收入和清场比例的变化。'],
+ ['两次原版实玩',0,18.96,1,33.72,'左侧整体下沉后坐稳，右侧向一边偏转。继续播放，观察两次为什么需要补拆。'],
+ ['清场与结算',0,44,3,42,'左侧只剩废墟，仍差 50。右侧按已拆除和重新落稳的楼板面积结算，再扣除起爆费用。'],
+ ['两条路线从头看',2,0,3,0,'分别从选关开始，两段都保留了安装、起爆、停手观察和查看现场的过程。']
+];
+const play=document.querySelector('#play'),speed=document.querySelector('#speed');
+const panels=[0,1].map(i=>{
+ const a=document.querySelector('template').content.firstElementChild.cloneNode(true);
+ document.querySelector('section').append(a);
+ const v=a.querySelector('video'),slider=a.querySelector('input');
+ const sync=()=>{slider.value=v.currentTime;a.querySelector('time').textContent=v.currentTime.toFixed(2)+' / '+(v.duration||0).toFixed(2)+' s'};
+ v.onloadedmetadata=()=>{slider.max=v.duration;sync()};
+ v.ontimeupdate=v.onseeked=sync;
+ v.onplay=v.onpause=()=>play.textContent=playing()?'一起暂停':'一起播放';
+ slider.oninput=()=>{stopBoth();v.currentTime=Number(slider.value)};
+ a.querySelectorAll('button').forEach((b,k)=>b.onclick=()=>{
+  stopBoth();
+  const fps=Number(v.dataset.fps);
+  const frame=Math.max(0,Math.floor((v.currentTime+1e-4)*fps)+(k?1:-1));
+  v.currentTime=Math.min(v.duration||Infinity,(frame+.001)/fps);
+ });
+ function cue(id,t){
+  const [src,label,fps]=clips[id];
+  a.querySelector('b').textContent=label;
+  a.querySelector('small').textContent=fps+' 帧／秒';
+  v.dataset.fps=fps;
+  if(v.getAttribute('src')!==src)v.src=src;
+  v.defaultPlaybackRate=v.playbackRate=Number(speed.value);
+  v.currentTime=t;
+ }
+ return {v,cue};
+});
+function stopBoth(){panels.forEach(({v})=>v.pause())}
+function playing(){return panels.some(({v})=>!v.paused)}
+play.onclick=()=>playing()?stopBoth():panels.forEach(({v})=>{if(!v.ended)v.play()});
+speed.onchange=()=>panels.forEach(({v})=>v.playbackRate=Number(speed.value));
+const buttons=cuts.map(([title,lclip,left,rclip,right,text])=>{
+ const b=document.createElement('button');
+ b.textContent=title;
+ document.querySelector('nav').append(b);
+ b.onclick=()=>{
+  stopBoth();buttons.forEach(el=>el.setAttribute('aria-pressed',String(el===b)));
+  panels[0].cue(lclip,left);panels[1].cue(rclip,right);
+  document.querySelector('#caption').textContent=text;
+ };
+ return b;
+});
+buttons[0].click();
+</script></html>

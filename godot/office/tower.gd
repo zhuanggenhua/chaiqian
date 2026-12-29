@@ -12,6 +12,7 @@ var retired_bay_area: float = 0.
 # of these ownership changes imply that its material has been processed.
 var slab_removed: Dictionary[int,float] = {}
 var _cut_advances: Dictionary[int,float] = {}
+var _unmeasured: Dictionary[int,bool] = {}
 var metered_cut_area := 0.
 var _legacy_invoice := "--transfer-invoice" in OS.get_cmdline_user_args()
 var _original_masks := {}
@@ -117,7 +118,8 @@ func _kick_air() -> void:
 	var at := u.motion*strike.point if strike else _hit_source
 	var normal := u.motion.basis*strike.normal if strike else _hit_n
 	node.impulse_at(at,-normal*amount)
-	node.impact_work += amount/mass*minf(1.,blast_radius*.31) if strike else blast_radius*.52
+	if not contract_front:
+		node.impact_work += amount/mass*minf(1.,blast_radius*.31) if strike else blast_radius*.52
 	node.impact_at = u.motion.affine_inverse()*at
 	node.impact_axis = u.motion.basis.transposed()*normal
 	_touching_rows[u] = true
@@ -151,29 +153,75 @@ func _release_core(job: Cut,box: AABB) -> void:
 	v += direction*(1.5+3.*edge)
 	w += direction.cross(pose.basis.y)*2.4
 	var mass := part.mass*box.get_volume()/part.bounds.get_volume()
-	pile.deposit(pose,size,pile.PIER if part.role==0 else pile.STONE,v,w,v.length(),part.id,mass,recover_bays)
+	pile.deposit(pose,size,pile.PIER if part.role==0 else pile.STONE,v,w,v.length(),part.id,mass,recover_bays,
+		part.code if recover_bays and part.role==1 else Color.TRANSPARENT,blast_origin)
 	core_count += 1
 	core_volume += box.get_volume()
 
+func _meter_removed(id: int,requested: float) -> void:
+	var old: float = _cut_advances.get(id,0.)
+	var paid := minf(requested,slab_removed.get(id,0.))
+	if paid<=old: return
+	var span := floors[id].size
+	var advance := (paid-old)*span.x*span.z*2./3.
+	_cut_advances[id] = paid
+	metered_cut_area += advance
+	cleared_bay_area += advance
+
+# An impact can remove concrete without retiring a persistent slab. Wait
+# for the detached bay to take a new bearing below its old floor before
+# accepting its measured cuts. The dismantling third remains payable only
+# at retirement. An intact falling plate has no removed area to invoice.
+func _measure_landed(d: Cluster) -> void:
+	for unit in d.units:
+		for id in unit.ids:
+			if not _unmeasured.has(id): continue
+			var original := floors[id].pos
+			if original.y-(d.pose*original).y<H: continue
+			_meter_removed(id,slab_removed[id])
+			_unmeasured.erase(id)
+
+var _saw_stroke := false
+var _struck_web: Unit
+var _contact_score := INF
+var _frame_volume := 0.
+
+func _load_struck_web() -> void:
+	var seat := _struck_web
+	_struck_web = null
+	_contact_score = INF
+	var volume := _frame_volume
+	_frame_volume = 0.
+	if not seat or not _standing.has(seat) or _flight_rows.has(seat): return
+	# One impact per stroke, regardless of tessellation. The surviving web
+	# can transmit shear into adjacent bearings. It cannot remove their slabs.
+	var reach := 3.4 if _strike else 5.4
+	var strength := clampf(blast_radius/(2.65 if _strike else 5.2),0.,1.15)
+	var work := reach*strength*minf(1.,volume/(.55 if _strike else 2.))
+	var mass := _full_mass/maxi(1,columns.size())
+	_damage_ring(seat,seat.motion.affine_inverse()*_hit_source,work*mass*_gravity*.135)
+
 func apply_cut(job: Cut) -> void:
 	_cache_valid = false
+	if contract_front and material_network and job.p.role<2 and job.deleted>0 and not job is Front.Step and not _saw_stroke and (not _strike or _strike.kind=="projectile"):
+		var receiver := unit_of[job.p.cell]
+		if _standing.has(receiver) and not _flight_rows.has(receiver):
+			_frame_volume += job.p.bounds.get_volume()*float(job.deleted)/job.grid._total
+			var nearest := job.p.bounds.get_center().distance_squared_to(receiver.motion.affine_inverse()*_hit_source)
+			if nearest<_contact_score:
+				_struck_web = receiver
+				_contact_score = nearest
 	if individual_bays and not village and job.p.role==1 and job.deleted>0:
 		var id := job.p.cell
 		var fraction := float(job.deleted)/job.grid._total
 		slab_removed[id] = minf(1.,slab_removed.get(id,0.)+fraction)
-		if not _strike and not _legacy_invoice:
-			# Pay for the new opening now, even if the rest of this slab
-			# is still standing. When it comes down only the balance is due.
-			var old: float = _cut_advances.get(id,0.)
-			var direct := minf(old+fraction,1.)
-			var advance := (direct-old)*job.p.size.x*job.p.size.z*2./3.
-			_cut_advances[id] = direct
-			metered_cut_area += advance
-			cleared_bay_area += advance
+		if not _legacy_invoice:
+			if _strike or job is Front.Step: _unmeasured[id] = true
+			else: _meter_removed(id,_cut_advances.get(id,0.)+fraction)
 	for box in job.coarse: _release_core(job,box)
 	super.apply_cut(job)
 	var p := job.p
-	if village or not job.deleted: return
+	if village or (not job.deleted and not job.children): return
 	if _bond_contacts and p.role<2: _bond_contacts.edit(unit_of[p.cell])
 	# The intact diaphragm can still redistribute through its full
 	# membrane after a post cut. Switch to the floor-wide graph when
@@ -528,11 +576,17 @@ func _resplit(g: Cluster,at: Vector3,shock: float) -> bool:
 				var pair := Vector2i(id,k)
 				edges[pair] = domains.cut.get(pair,.32)*sqrt(strength*floors[k].fraction)
 	var graph := Domains.Graph.solve(u.ids,floors,seats,loads,edges)
-	var cells := PackedInt32Array([nearest])
+	var cells := PackedInt32Array() if contract_front else PackedInt32Array([nearest])
 	for region: PackedInt32Array in graph.detach:
 		if nearest in region and region.size()<u.ids.size():
 			cells = region
 			break
+	if cells.is_empty():
+		# The contact was resolved but did not open a separating crack.
+		# Do not fall through to pulverising the entire island.
+		g.work = 0.
+		g.fatigue = 0.
+		return true
 	var group := _separate(cells)
 	if not group: return false
 	var share := group.mass/(group.mass+g.mass)
@@ -669,10 +723,41 @@ var bearing_impulse: float = 0.
 var bearing_wakes: int = 0
 var bearing_splits: int = 0
 var _deck_seats: Dictionary = {}
+var _bed_kernel: Object
+var _bed_request := PackedVector3Array([Vector3(-64,0,0)])
+var _bed_rows := PackedVector3Array()
+var _bed_offsets: Dictionary = {}
+var bed_samples: int = 0
+
+func _register_bed_piece(piece: PileStore.Piece) -> void:
+	if not recover_bays or not peers.is_empty() or neighbors or _bed_kernel!=kernel: return
+	_bed_kernel.solve(PackedVector3Array([Vector3(-63,1,int(piece.grid!=null)),
+			_id_parts(piece.get_instance_id()),_id_parts(piece.spawn_order)]))
+
+static func _bed_id(v: Vector3) -> int:
+	return int(v.x)|(int(v.y)<<22)|(int(v.z)<<44)
+
+func _publish_bed() -> void:
+	_bed_offsets.clear()
+	_bed_rows = _bed_kernel.solve(_bed_request)
+	var i: int = 0
+	while i+1<_bed_rows.size():
+		var id: int = _bed_id(_bed_rows[i])
+		var count: int = int(_bed_rows[i+1].x)
+		if count<=0 or i+2+count*4>_bed_rows.size():
+			push_error("Invalid rubble seat stream")
+			_bed_offsets.clear()
+			_bed_kernel = null
+			return
+		_bed_offsets[id] = i+1
+		i += 2+count*4
 
 # Jolt owns the contact. Keep its actual supporting fragments for sleep
 # invalidation. An object reused by the pool is not the same material.
 func _unseat_deck(piece: PileStore.Piece) -> void:
+	if _bed_kernel:
+		_bed_kernel.solve(PackedVector3Array([Vector3(-63,-1,0),
+				_id_parts(piece.get_instance_id()),_id_parts(piece.spawn_order)]))
 	for id: int in _deck_seats.keys():
 		var deck: Body = instance_from_id(id) as Body
 		if not deck or not deck.is_inside_tree():
@@ -686,7 +771,27 @@ func _unseat_deck(piece: PileStore.Piece) -> void:
 
 func _sample_rubble_seat(deck: Body) -> void:
 	if deck.sleeping or deck.custom_integrator: return
-	_deck_seats.erase(deck.get_instance_id())
+	var id: int = deck.get_instance_id()
+	_deck_seats.erase(id)
+	if _bed_kernel and _bed_kernel==kernel and peers.is_empty() and not neighbors and deck.streamed and deck.listening and deck.armed and deck.wall_ids.is_empty():
+		var cursor: int = _bed_offsets.get(id,-1)
+		if cursor<0: return
+		_bed_offsets.erase(id)
+		var seats: Dictionary = {}
+		for i: int in range(cursor+1,cursor+1+4*int(_bed_rows[cursor].x),4):
+			var p: PileStore.Piece = instance_from_id(_bed_id(_bed_rows[i])) as PileStore.Piece
+			# A preceding deck may already have crushed or woken this
+			# piece. Its pooled object may even represent a different rock.
+			if not p or not p.settled or p.spawn_order!=_bed_id(_bed_rows[i+1]): continue
+			var amount: Vector3 = _bed_rows[i+2]
+			_load_bed_piece(deck,p,amount.x+amount.y,_bed_rows[i+3],seats)
+			bed_samples += 1
+		if not seats.is_empty():
+			_deck_seats[id] = seats
+			bearing_steps += 1
+		return
+	# The script listener, older extensions and adjacent sites can see
+	# foreign piles. Keep their original direct-state source of truth.
 	var state: PhysicsDirectBodyState3D = PhysicsServer3D.body_get_direct_state(deck.get_rid())
 	if not state: return
 	var loads: Dictionary = {}
@@ -704,24 +809,26 @@ func _sample_rubble_seat(deck: Body) -> void:
 	if loads.is_empty(): return
 	var seats: Dictionary = {}
 	for p: PileStore.Piece in loads:
-		var load_impulse: float = loads[p]
-		bearing_impulse += load_impulse
-		# An impact can split the lower slab as well. Use the incoming
-		# mass from the deck. Resting gravity reactions cannot accumulate
-		# towards fracture. Do not apply the solved impulse a second time.
-		var approach: float = load_impulse/deck.mass
-		var room: bool = pile.active_count()<pile.MAX_ACTIVE-2 or (pile.prioritize_slabs and pile._direct_bed and p.grid!=null)
-		if approach>p.split_speed and deck.crush_speed>p.split_speed and room:
-			if p.grid:
-				p.split_contact = p.to_local(pressure[p]/load_impulse)
-				p.division = pile._cut_ratio(p,p.split_contact)
-			pile._crush(p,Vector3.ZERO,minf(approach,deck.crush_speed))
-			bearing_splits += 1
-		else:
-			seats[p.spawn_order] = true
+		_load_bed_piece(deck,p,loads[p],pressure.get(p,Vector3.ZERO),seats)
 	if not seats.is_empty():
-		_deck_seats[deck.get_instance_id()] = seats
+		_deck_seats[id] = seats
 		bearing_steps += 1
+
+func _load_bed_piece(deck: Body,p: PileStore.Piece,load_impulse: float,pressure: Vector3,seats: Dictionary) -> void:
+	bearing_impulse += load_impulse
+	# An impact can split the lower slab as well. Resting gravity
+	# reactions cannot accumulate towards fracture. Never reapply Jolt's impulse.
+	var approach: float = load_impulse/deck.mass
+	var room: bool = pile.active_count()<pile.MAX_ACTIVE-2 or (pile.prioritize_slabs and pile._direct_bed and p.grid!=null)
+	if approach>p.split_speed and deck.crush_speed>p.split_speed and room:
+		if p.grid:
+			p.split_contact = p.to_local(pressure/load_impulse)
+			p.division = pile._cut_ratio(p,p.split_contact)
+		pile._crush(p,Vector3.ZERO,minf(approach,deck.crush_speed))
+		bearing_splits += 1
+	else:
+		seats[p.spawn_order] = true
+
 var crushed_units := 0
 var pile_hits := 0
 var concrete_members := 0
@@ -1033,6 +1140,8 @@ func _forget_target(key: int) -> void:
 	if _targets_by_id.erase(key) and _deck_stream: _deck_retired.append(_id_parts(key))
 
 func _listen_released(body: Body) -> void:
+	if body.armed and not neighbors and body.wall_ids.is_empty():
+		pile.tag_deck(body.get_rid(),true)
 	# Only a released structural carrier is always armed. A driven seat
 	# must leave the impulse to its striker. Protected walls still need
 	# read_manifold's per-wall collection. Keep Node state sync installed.
@@ -1071,6 +1180,7 @@ func _check_released(state: PhysicsDirectBodyState3D,id: int) -> void:
 # resolve the pair once. Draining one tower at a time exposes stale hits.
 func _publish_decks() -> void:
 	var timer := Time.get_ticks_usec() if _detail_trace else 0
+	if _bed_kernel: _publish_bed()
 	var r: PackedVector3Array = kernel.solve(_deck_request)
 	if _checked_decks:
 		r.append_array(_checked_decks)
@@ -1450,6 +1560,8 @@ var edge_cuts := 0
 var _edge_cooldown := 0.
 var _strike: Strike
 var _before_strike := 0
+var _before_strike_volume := 0.
+var projectile_volume := 0.
 var _debris_delay := 0.
 var projectile_cuts := 0
 var projectile_removed := 0
@@ -1500,7 +1612,14 @@ func _ready() -> void:
 			else:
 				push_warning("Direct deck sampling unavailable in this extension")
 		if _deck_stream: get_tree().physics_frame.connect(_publish_decks)
+		if direct and not _check_decks and not neighbors and "--script-bed-seats" not in OS.get_cmdline_user_args():
+			var version: PackedVector3Array = kernel.solve(PackedVector3Array([Vector3(-63,0,0)]))
+			if version.size()==1 and version[0]==Vector3(63,1,0):
+				_bed_kernel = kernel
+				pile.parked.connect(_register_bed_piece)
 		pile.kernel = kernel
+		# Only a single-site native stream owns both sides of every impact.
+		pile.reciprocal_reports = direct and peers.is_empty() and not neighbors and "--full-bed-reports" not in OS.get_cmdline_user_args()
 		pile.prepare_stream()
 		debris.contact_kernel = kernel
 		surface_kernel = kernel
@@ -1706,7 +1825,7 @@ var _hot_manifold := "--cold-manifold" not in OS.get_cmdline_user_args()
 # then depend on callback order, before the kernel can sort them. Set the
 # same capacity at allocation and throughout both handoff paths.
 # The paired-site pileup reached 322 samples on a single carrier.
-var report_capacity := 96 if "--narrow-manifolds" in OS.get_cmdline_user_args() else 384
+var report_capacity := 96 if "--narrow-manifolds" in OS.get_cmdline_user_args() else 512
 var _lazy_listener := "--eager-listener" not in OS.get_cmdline_user_args()
 var _deferred_listeners := 0
 var _attached_listeners := 0
@@ -1735,12 +1854,17 @@ var handoff_mount_ms := 0.
 var handoff_units := 0
 var handoff_prepared := 0
 var _handoff_paths: Array[Bearing] = []
+var _handoff_mobile := PackedByteArray()
 var _stage_tiles := "--legacy-proxies" not in OS.get_cmdline_user_args()
 var _proxy_trace := "--proxy-trace" in OS.get_cmdline_user_args()
 var _batch_refit := false
 var _patch_slots := _stage_tiles and "--clear-slots" not in OS.get_cmdline_user_args()
 var _copy_boxes := "--copy-boxes" in OS.get_cmdline_user_args()
 var retained_slots := 0
+var _retain_cut_boxes := "--replace-cut-boxes" not in OS.get_cmdline_user_args()
+var retained_cut_boxes := 0
+var replaced_boxes := 0
+var local_shape_edits := 0
 var _tile_shapes := {}
 var _tile_poses := {}
 var _prime_posts := _stage_tiles and "--cold-handoff" not in OS.get_cmdline_user_args()
@@ -1760,6 +1884,7 @@ func _moving_body(mass: float,span: int,deck := false) -> Body:
 	moving.foreign_tiles = _targets_by_id
 	moving.site_origin = global_position
 	if neighbors: moving.wall_ids = neighbors.by_id
+	moving.collision_mask = _free_mask()
 	moving.continuous_cd = not village
 	moving.mass = maxf(1.,mass)
 	moving.center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
@@ -1964,6 +2089,41 @@ func _refit_prepared(d: Cluster,u: Unit,posts_only := false) -> bool:
 		index += 1
 	return true
 
+# A new notch near the start of a slab may shift the voxel mesher's
+# entire enumeration. Keep surviving spans in their existing Jolt slots.
+# Only the order of the plate proxies changes. Never change voxel spans,
+# the visible mesh, the holes in a slab or a post's fragmentation order.
+static func _match_plate_slots(old: Array[AABB],fresh: Array[AABB]) -> Array[AABB]:
+	var limit := mini(old.size(),fresh.size())
+	if limit<2 or is_same(old,fresh): return fresh
+	var at := 0
+	while at<limit and old[at]==fresh[at]: at += 1
+	if at==limit: return fresh
+	var slots: Dictionary[AABB,int] = {}
+	for i in range(at,limit):
+		if slots.has(old[i]): return fresh
+		slots[old[i]] = i
+	var mapped: Array[AABB] = []
+	var claimed := PackedByteArray()
+	for i in range(at,fresh.size()):
+		var j := int(slots.get(fresh[i],-1))
+		if j<0: continue
+		if not mapped:
+			mapped = fresh.duplicate()
+			claimed.resize(fresh.size())
+		if claimed[j]&1: return fresh
+		mapped[j] = fresh[i]
+		claimed[j] |= 1
+		claimed[i] |= 2
+	if not mapped: return fresh
+	var write := at
+	for i in range(at,fresh.size()):
+		if claimed[i]&2: continue
+		while claimed[write]&1: write += 1
+		mapped[write] = fresh[i]
+		write += 1
+	return mapped
+
 func _append_shapes(g: Cluster,u: Unit,rid: RID,center: Vector3,prior: Array[Part]=[],begin := 0,end := 0,transfer := false) -> void:
 	u.mounted_valid = false
 	u.post_layout.clear()
@@ -1981,7 +2141,13 @@ func _append_shapes(g: Cluster,u: Unit,rid: RID,center: Vector3,prior: Array[Par
 		elif lane&1: p = floors[u.ids[lane>>1]]
 		else: p = columns[u.ids[lane>>1]]
 		if not p.alive or _feet.has(p): continue
-		var cut := p.vox!=null and not is_same(p.mounted_boxes,p.shapes)
+		var old_boxes := p.mounted_boxes
+		var cut := p.vox!=null and not is_same(old_boxes,p.shapes)
+		var aligned := cache and begin+slot<end and prior[begin+slot]==p and (slot==0 or prior[begin+slot-1]!=p)
+		# The native stamp's array may also be retained by the worker.
+		# Allocate only when the plate's slot order actually changes.
+		if _retain_cut_boxes and cut and aligned and p.role==1:
+			p.shapes = _match_plate_slots(old_boxes,p.shapes)
 		p.mounted_boxes = p.shapes
 		for index in p.mounted_boxes.size() if p.vox else 1:
 			var local := p.pos
@@ -2010,7 +2176,16 @@ func _append_shapes(g: Cluster,u: Unit,rid: RID,center: Vector3,prior: Array[Par
 				# A new shape instance loses its Jolt subshape user data.
 				# Keep the instance only if the same part owns this slot.
 				# set_shape resets the pose, so always restore it afterwards.
-				if cut or prior[begin+slot]!=p or shapes[slot]!=shape:
+				# Godot's Jolt adapter cooks the entire compound once for
+				# set_shape and once again for set_shape_transform. An
+				# unchanged rest box keeps its original subshape identity.
+				# Equal dimensions alone cannot establish material identity.
+				var retained: bool = aligned and prior[begin+slot]==p and shapes[slot]==shape
+				if cut and retained:
+					retained = _retain_cut_boxes and index<old_boxes.size() and old_boxes[index]==p.mounted_boxes[index]
+					if retained: retained_cut_boxes += 1
+				if not retained:
+					replaced_boxes += 1
 					PhysicsServer3D.body_set_shape(rid,slot,shape)
 					PhysicsServer3D.body_set_shape_transform(rid,slot,pose)
 				else:
@@ -2036,28 +2211,83 @@ func _append_shapes(g: Cluster,u: Unit,rid: RID,center: Vector3,prior: Array[Par
 
 # Retain every untouched tile and its broad-phase contacts. The fixed
 # root is a stationary coordinate origin, not the new mass centroid.
+func _occupied_slots(u: Unit) -> int:
+	var count := 0
+	for id in u.ids:
+		var post := columns[id]
+		var slab := floors[id]
+		if post.alive and not _feet.has(post):
+			count += post.shapes.size() if post.vox else 1
+		if slab.alive and not _feet.has(slab):
+			count += slab.shapes.size() if slab.vox else 1
+	for leaf in u.leaves:
+		if leaf.alive and not _feet.has(leaf):
+			count += leaf.shapes.size() if leaf.vox else 1
+	return count
+
+# The handoff already computed a dense mask in the same material order.
+# Keep the old shape records in contiguous runs. The per-RID slots and
+# contact indices do not move; only their offsets in the flat table do.
+func _compact_handoff_tiles(left: Array[Unit],mobile: PackedByteArray) -> bool:
+	for u in left:
+		if u.tile_dirty: return false
+	var prior := fixed.shape_parts
+	var packed: Array[Part] = []
+	var first := 0
+	var begin := 0
+	var end := 0
+	for u in fixed.units:
+		var support: FloorFrame.Support = _standing[u]
+		if mobile[u.level*strands+u.quadrant]:
+			_leave_support(u,support)
+			continue
+		var span: Vector2i = _ranges[u]
+		if end!=span.x:
+			if end>begin: packed.append_array(prior.slice(begin,end))
+			begin = span.x
+		end = span.y
+		var count := end-span.x
+		if span.x!=first:
+			_tile_start[support.tile.get_instance_id()] = first
+			_ranges[u] = Vector2i(first,first+count)
+		first += count
+	if end>begin: packed.append_array(prior.slice(begin,end))
+	assert(first==packed.size())
+	fixed.shape_parts = packed
+	fixed.units = left
+	fixed.measure()
+	fixed.collision_count = first
+	return true
+
 func _refresh_tiles(left: Array[Unit]) -> void:
+	var mobile := _handoff_mobile
+	if mobile and _seat_bodies and _patch_slots and _compact_handoff_tiles(left,mobile): return
 	var same := _patch_slots and is_same(left,fixed.units)
+	var sparse := same and _retain_cut_boxes and _seat_reactions and _seat_bodies
+	var changed: Array[Unit] = []
 	if same:
-		var dirty := false
 		for u in left:
 			if u.tile_dirty:
-				dirty = true
-				break
-		if not dirty:
+				changed.append(u)
+				if not sparse: break
+				var old: Vector2i = _ranges[u]
+				if old.y-old.x!=_occupied_slots(u): sparse = false
+		if not changed:
 			fixed.measure()
 			return
 	var prior := fixed.shape_parts
 	fixed.shape_parts = []
-	for u in fixed.units:
+	# Same ownership and cardinality allow local edits of the flat
+	# hit-index table. Any span length change takes the full remap.
+	for u: Unit in changed if sparse else fixed.units:
 		var support: FloorFrame.Support = _standing[u]
 		var tile := support.tile
 		var key := tile.get_instance_id()
-		if not same and u not in left:
+		if not same and (bool(mobile[u.level*strands+u.quadrant]) if mobile else u not in left):
 			_leave_support(u,support)
 			continue
 		var first := fixed.shape_parts.size()
-		_tile_start[key] = first
+		if not sparse: _tile_start[key] = first
 		if u.tile_dirty:
 			# Jolt 4.6 rebuilds a registered compound on every slot edit.
 			# Clear and fill large topology changes between two steps outside
@@ -2082,12 +2312,18 @@ func _refresh_tiles(left: Array[Unit]) -> void:
 			if support.resident:
 				var leaf: Cluster = _prepared[u]
 				leaf.shape_parts = fixed.shape_parts.slice(first)
+			if sparse:
+				assert(old_span.y-old_span.x==fixed.shape_parts.size()-first)
+				for j in old_span.y-old_span.x:
+					prior[old_span.x+j] = fixed.shape_parts[first+j]
+				local_shape_edits += 1
 			_proxies[u] = u.flex_revision
 			u.tile_dirty = false
 		else:
 			var span: Vector2i = _ranges[u]
 			for i in range(span.x,span.y): fixed.shape_parts.append(prior[i])
-		_ranges[u] = Vector2i(first,fixed.shape_parts.size())
+		if not sparse: _ranges[u] = Vector2i(first,fixed.shape_parts.size())
+	if sparse: fixed.shape_parts = prior
 	fixed.units = left
 	fixed.measure()
 	fixed.collision_count = fixed.shape_parts.size()
@@ -2098,6 +2334,14 @@ func _refresh_tiles(left: Array[Unit]) -> void:
 # path remains mandatory for shifted COMs, cuts and exposed bearings.
 var _resident_transfer := "--mount-all" not in OS.get_cmdline_user_args()
 var direct_transfers := 0
+# Driven seats have mask 0 and receive their reaction from the frame.
+# After transfer Jolt must solve the deck and layer-4 debris together,
+# otherwise a deck is treated as infinite mass by a trapped fragment.
+func _free_mask() -> int:
+	# Protected streets also track loose spalls (layer 2) for claims.
+	# Both kinds of debris must be able to push back on a falling floor.
+	return (1|2|4) if village else (1|4)
+
 var _packet_drive := "--single-drive" not in OS.get_cmdline_user_args()
 var _drive_changes := PackedVector3Array([Vector3(-51,0,0)])
 var peak_packet := 0
@@ -2114,6 +2358,7 @@ func _queue_drive(body: Body,v: Vector3,w: Vector3,pose: Transform3D) -> void:
 
 func _commit_drives() -> void:
 	if _drive_changes.size()<=1: return
+	_drive_changes[0].z = _free_mask()
 	var result: PackedVector3Array = kernel.solve(_drive_changes)
 	if result.size()!=_drive_changes.size() or result[0].y*7+1!=_drive_changes.size():
 		# The native preflight is all-or-nothing. A missing binding on a
@@ -2126,7 +2371,7 @@ func _commit_drives() -> void:
 			var body := instance_from_id(id) as Body
 			if not body: continue
 			body.custom_integrator = false
-			body.collision_mask = 1
+			body.collision_mask = _free_mask()
 			body.linear_velocity = _drive_changes[i+1]
 			body.angular_velocity = _drive_changes[i+2]
 			body.transform = Transform3D(Basis(_drive_changes[i+3],_drive_changes[i+4],_drive_changes[i+5]),_drive_changes[i+6])
@@ -2178,7 +2423,7 @@ func _transfer_leaf(d: Cluster,u: Unit) -> bool:
 		_queue_drive(body,d.prev_v,live.spin,d.pose.translated_local(d.center))
 	else:
 		body.custom_integrator = false
-		body.collision_mask = 1
+		body.collision_mask = _free_mask()
 		body.linear_velocity = d.prev_v
 		body.angular_velocity = live.spin
 		body.transform = d.pose.translated_local(d.center)
@@ -2317,7 +2562,7 @@ func _mount(g: Cluster,pose: Transform3D,v: Vector3,w: Vector3,handoff := false)
 					_attached_listeners += 1
 				_listen_released(moving)
 				moving.custom_integrator = false
-				moving.collision_mask = 1
+				moving.collision_mask = _free_mask()
 				driven_handoffs += 1
 			else:
 				moving.freeze = false
@@ -2523,6 +2768,7 @@ func _unmount(g: Cluster) -> void:
 			_owners.erase(tile.get_instance_id())
 			_tile_start.erase(tile.get_instance_id())
 	_owners.erase(g.body.get_instance_id())
+	pile.tag_deck(g.body.get_rid(),false)
 	_parents.erase(g)
 	for i in range(_joints.size()-1,-1,-1):
 		var link: Dictionary = _joints[i]
@@ -2628,6 +2874,15 @@ func _reconnect(links: Array) -> void:
 # A seat transmits through the material that still connects to its own
 # column. A hanging lip has mass, but its tensile tie cannot carry a pier.
 func link_area(id: int) -> float:
+	var area := _bearing_fraction(id)
+	if balance_site and area>0.:
+		var pier: Part = columns[id]
+		area *= pier.size.x*pier.size.z/(.69*.69)
+	return area
+
+# Both slab samples describe coverage fractions, irrespective of the
+# column width. Apply the cross-section multiplier only after clipping.
+func _bearing_fraction(id: int) -> float:
 	var area := _seat_area(id)
 	if _socket_loss: area *= 1.-_socket_loss[id]
 	if village or area<=0. or not unit_of[id].divided: return area
@@ -3114,18 +3369,19 @@ var _native_equilibrium := false
 var _spatial_frame := false
 var _equilibrium_samples := 0
 var _equilibrium_errors := 0
-func _net_support(height: int,reaction_only: bool,transient := false) -> Dictionary:
+func _net_support(height: int,reaction_only: bool,transient := false,after_handoff := false) -> Dictionary:
 	var timer := Time.get_ticks_usec() if _detail_trace else 0
 	var rows := height*strands
 	if not _bearing_use: _bearing_use.resize(16*strands)
 	var begin := 1+4*rows
 	# Repeated overload checks can reuse static sections and seam
 	# overlaps until an actual material edit, ownership change or tear.
-	var layout_changed := _net_owner_count!=fixed.units.size() or _net_packet.size()!=begin+48*height or _net_height!=height
-	var rebuild := not reaction_only or layout_changed or not domains.dirty.is_empty()
+	var layout_changed := _net_packet.size()!=begin+48*height or _net_height!=height
+	var rebuild := not reaction_only or layout_changed or _net_owner_count!=fixed.units.size() or not domains.dirty.is_empty()
 	# Dynamic reactions and steel adjacency are refreshed independently.
 	# For a voxel edit only the changed floor and the floor bearing on it
-	# lose their material rows. A transfer invalidates the entire mapping.
+	# lose their material rows. Transferring a pier invalidates its level
+	# and the bearing footprint immediately above, even without a cut.
 	var reuse_levels := _incremental_sections and not layout_changed and transient and rebuild
 	var changed := 0
 	if rebuild:
@@ -3137,7 +3393,7 @@ func _net_support(height: int,reaction_only: bool,transient := false) -> Diction
 		for u in fixed.units:
 			for id in u.ids: owned[u.level] |= 1 << (id&15)
 		for l in height:
-			if not reuse_levels or domains.dirty.has(l) or owned[l]!=_net_members[l]:
+			if not reuse_levels or domains.dirty.has(l) or owned[l]!=_net_members[l] or (l>0 and owned[l-1]!=_net_members[l-1]):
 				changed |= 1 << l
 				_level_loss[l] = 0.
 				_edited_levels += 1
@@ -3151,20 +3407,32 @@ func _net_support(height: int,reaction_only: bool,transient := false) -> Diction
 				for j in range(begin+16*l,begin+16*l+16): _net_packet[j] = Vector3(-1,0,0)
 		_net_owner_count = fixed.units.size()
 		domains.dirty.clear()
+	# The second solve of a release transaction updates the remaining
+	# structure before the next Jolt step. The contact-band sweep needs
+	# only the surviving Unit identities. Keep the caller's pre-release
+	# paths intact and skip constructing a second, discarded snapshot.
+	var settle_only := after_handoff and transient and _contact_bands and not _audit_transfer and _handoff_paths.size()>=rows
 	var paths: Array[Bearing] = []
-	paths.resize(rows)
-	if transient and _scratch_paths.size()<rows: _scratch_paths.resize(rows)
+	if settle_only:
+		paths = _handoff_paths
+	else:
+		paths.resize(rows)
+		if transient and _scratch_paths.size()<rows: _scratch_paths.resize(rows)
 	for u in fixed.units:
 		var k := u.level*strands+u.quadrant
-		var path: Bearing = _scratch_paths[k] if transient else null
-		if not path:
-			path = Bearing.new()
-			if transient: _scratch_paths[k] = path
-		else:
-			path.polar = 1.
-		path.unit = u
-		paths[k] = path
+		if not settle_only:
+			var path: Bearing = _scratch_paths[k] if transient else null
+			if not path:
+				path = Bearing.new()
+				if transient: _scratch_paths[k] = path
+			else:
+				path.polar = 1.
+			path.unit = u
+			paths[k] = path
 		_net_packet[1+4*k] = Vector3(u.mass,_reactions.get(u,0.),_standing[u].demand)
+		if balance_site:
+			var arm: Vector3 = u.center-columns[u.ids[0]].pos
+			_net_packet[3+4*k] = Vector3(arm.x,-81.,arm.z)
 		if not rebuild: continue
 		_net_packet[2+4*k] = Vector3.ZERO
 		var retained := not (changed & (1<<u.level))
@@ -3223,33 +3491,36 @@ func _net_support(height: int,reaction_only: bool,transient := false) -> Diction
 	var overhang := 0
 	for u in fixed.units:
 		var k := u.level*strands+u.quadrant
-		var path := paths[k]
 		var i := 1+4*k
 		var stats := result[i]
-		path.area = stats.x
-		path.demand = stats.y
-		path.margin = stats.z
-		path.neutral = result[i+1]
-		if _island_mode:
-			mobile[k] = int(path.neutral.y)
-			path.neutral.y = 0.
-		path.offset = result[i+2]
-		if path.area<u.ids.size()-.001: path.polar = _polar(u,path.neutral,path.area)
+		var neutral := result[i+1]
+		if _island_mode: mobile[k] = int(neutral.y)
+		var offset := result[i+2]
+		var load := result[i+3]
 		var base: FloorFrame.Support = _standing[u]
 		var carried := base.demand
-		_bearing_use[k] = clampf((path.demand-carried)/maxf(.01,path.area),0.,1.)
-		base.section = path.area/u.ids.size()
-		base.budget = result[i+3].x
-		path.credit = base.budget-maxf(0.,path.area-path.demand+carried)
-		base.axial_load = _gravity*result[i+3].y
-		base.eccentric = path.offset.cross(Vector3.DOWN)*maxf(0.,base.axial_load)
+		_bearing_use[k] = clampf((stats.y-carried)/maxf(.01,stats.x),0.,1.)
+		base.section = stats.x/u.ids.size()
+		base.budget = load.x
+		base.axial_load = _gravity*load.y
+		base.eccentric = offset.cross(Vector3.DOWN)*maxf(0.,base.axial_load)
+		if not settle_only:
+			var path := paths[k]
+			path.area = stats.x
+			path.demand = stats.y
+			path.margin = stats.z
+			if _island_mode: neutral.y = 0.
+			path.neutral = neutral
+			path.offset = offset
+			if path.area<u.ids.size()-.001: path.polar = _polar(u,path.neutral,path.area)
+			path.credit = base.budget-maxf(0.,path.area-path.demand+carried)
 		if base.axial_load<0.:
 			overhang += 1
 			_strained = true
 		if not base.eccentric.is_zero_approx(): _strained = true
 	var moved := PackedInt32Array()
 	var detached: Array[PackedInt32Array] = []
-	for l in height:
+	for l in (0 if settle_only else height):
 		for i in 16:
 			var bits := int(result[begin+l*16+i].x)
 			if not bits: break
@@ -3274,11 +3545,12 @@ func _net_support(height: int,reaction_only: bool,transient := false) -> Diction
 	var weak := paths[weakest]
 	worst = weak.unit.level
 	reserve = result[0].y
-	supports = weak.area
+	supports = result[1+4*weakest].x
+	if settle_only: return {}
 	return {"level":worst,"bay":weak.unit.quadrant,"margin":reserve,"area":supports,
 		"offset":weak.offset,"stress":1.-reserve,"paths":paths,"starts":starts,"mobile":mobile,"transfer":transfer,"moved":moved,"detached":detached}
 
-func evaluate(reaction_only := false,transient := false) -> Dictionary:
+func evaluate(reaction_only := false,transient := false,after_handoff := false) -> Dictionary:
 	_solved = _reactions.duplicate()
 	_overloaded = false
 	worst = -1
@@ -3290,7 +3562,7 @@ func evaluate(reaction_only := false,transient := false) -> Dictionary:
 		reserve = 0.
 		return {}
 	var height := fixed.hi+1
-	if material_network: return _net_support(height,reaction_only,transient and _reuse_paths)
+	if material_network: return _net_support(height,reaction_only,transient and _reuse_paths,after_handoff)
 	var paths: Array[Bearing] = []
 	if kernel and not _seat_samples: _seat_samples.resize(floors.size())
 	paths.resize(height*strands)
@@ -3489,14 +3761,15 @@ func evaluate(reaction_only := false,transient := false) -> Dictionary:
 	return {"level":worst,"bay":weakest.unit.quadrant,"margin":reserve,"area":supports,
 		"offset":weakest.offset,"stress":1.-reserve,"paths":paths,"starts":starts,"moved":moved,"detached":detached}
 
-func detonate(at: Vector3,n: Vector3,r: float) -> bool:
+func detonate(at: Vector3,n: Vector3,r: float,surface_load := false,through_saw := false) -> bool:
 	if _task>=0: return false
 	var loose := disturb(at,n,r)
-	if not request_cut(at,r):
+	if not request_cut(at,r,null,1.,null,Vector3.ZERO,-1.,surface_load,through_saw):
 		# Even a pile-only hit must return before its completion signal.
 		# Callers await completed after an accepted detonation.
 		if loose: _complete_loose.call_deferred()
 		return loose
+	_saw_stroke = through_saw
 	_hit_source = at
 	_hit_n = n
 	max_request_ms = maxf(max_request_ms,(Time.get_ticks_usec()-start_usec)*.001)
@@ -3549,6 +3822,7 @@ func _start_strike(strike: Strike) -> bool:
 	max_request_ms = maxf(max_request_ms,(Time.get_ticks_usec()-start_usec)*.001)
 	_strike = strike
 	_before_strike = removed
+	_before_strike_volume = cut_volume
 	_hit_source = blast_origin
 	_hit_n = pose.basis*strike.normal
 	return true
@@ -3562,6 +3836,7 @@ func _record_strike() -> void:
 	elif _strike.kind=="projectile":
 		projectile_cuts += 1
 		projectile_removed += amount
+		projectile_volume += maxf(0.,cut_volume-_before_strike_volume)
 		if _strike.bounce>0:
 			projectile_rebound_cuts += 1
 			rebound_shots[_strike.shot] = true
@@ -3815,6 +4090,9 @@ func _spall(g: Cluster,where: Vector3,w: float,level: int = -1) -> void:
 		out.y = .55
 		debris.burst(where,out.normalized(),w,g.prev_v)
 		_grit = .093
+	# In contracts an opened seam can crack cladding. Material loss inside
+	# the frame is already handled by the receiving contact and slab web.
+	if contract_front: return
 	if secondary_cuts+_spalls.size()<18 and (w>.52 or level>0) and _spalls.size()<2:
 		# Buckling and self-chipping follow the breaking face. Otherwise
 		# a stale world-space cut can hit an unrelated falling section.
@@ -3875,6 +4153,7 @@ func _retire_unit(unit: Unit,credit := true) -> void:
 		var mask := int(_removed_cells.get(group,0))
 		var after := mask | (1<<((id&1)+((id>>1)&2)))
 		if mask!=after:
+			_unmeasured.erase(id)
 			var span: Vector3 = floors[id].size
 			retired_bay_area += span.x*span.z
 			var rate := clearance_share(slab_removed.get(id,0.)) if individual_bays and not _legacy_invoice else 1.
@@ -3972,6 +4251,8 @@ static func _distributed_kick(g: Cluster,source: Vector3,radius: float) -> Vecto
 
 func _complete(changed: Array[Cluster]) -> void:
 	if _air_hit: _kick_air()
+	if _struck_web: _load_struck_web()
+	_saw_stroke = false
 	var start := Time.get_ticks_usec()
 	var state := evaluate() if fixed and fixed in changed else {}
 	_last_evaluate_us = Time.get_ticks_usec()-start
@@ -4015,7 +4296,7 @@ func _complete(changed: Array[Cluster]) -> void:
 					affected.work += blast_radius*.52*reaction.w
 				else:
 					body.apply_impulse(-_hit_n*impulse,_hit_source-body.position)
-					affected.work += blast_radius*.52
+					if not contract_front: affected.work += blast_radius*.52
 	last_work_ms = (Time.get_ticks_usec()-start_usec)*.001
 	peak_cut_ms = maxf(peak_cut_ms,last_work_ms)
 	peak_bodies = maxi(peak_bodies,dynamic_count())
@@ -4104,7 +4385,9 @@ func _redistribute(state: Dictionary={},settle := true) -> void:
 	critical_level = worst
 	critical_margin = reserve
 	if not village and left:
+		_handoff_mobile = mobile
 		_refresh_tiles(left)
+		_handoff_mobile = PackedByteArray()
 	else:
 		_unmount(fixed)
 		fixed.units = left
@@ -4199,7 +4482,7 @@ func _redistribute(state: Dictionary={},settle := true) -> void:
 				var slab := floors[id-16]
 				rods.attach_bundle(unit_of[id-16],u,slab,post,Vector3(sole.x,slab.pos.y,sole.z),
 						sole+Vector3.UP*.35,Vector3.RIGHT*.48,.75)
-	evaluate()
+	evaluate(false,true,true)
 	if not village:
 		_handoff_paths = []
 		if material_network and fixed and released: _recheck_support = true
@@ -4351,7 +4634,7 @@ func _release_column(column: Array[Unit],dir: Vector3,seam: Vector3,path: Bearin
 		# an impact. The material event belongs to the actual rupture.
 		if g.lo==path.unit.level and not _crossings.has(path.unit):
 			seam = g.pose*seam
-			_spall(g,seam,.58,g.lo)
+			if not contract_front: _spall(g,seam,.58,g.lo)
 			impact.emit(seam,dir,.69)
 
 var _gravity: float = ProjectSettings.get_setting("physics/3d/default_gravity",9.81)
@@ -4371,7 +4654,6 @@ func _react(g: Cluster,point: Vector3,force: Vector3,level: int) -> void:
 # corresponding Jolt contact callback. Deliver the first loaded contact
 # to the same damage queue, in the receiving floor's material frame.
 func _transmit(foot: Foot,g: Cluster,below: Cluster,at: Vector3,n: Vector3,reaction: float) -> void:
-	foot.transmitted = true
 	var b := g.body as Body
 	var v := b.linear_velocity+b.angular_velocity.cross(at-b.position)
 	if below:
@@ -4382,6 +4664,7 @@ func _transmit(foot: Foot,g: Cluster,below: Cluster,at: Vector3,n: Vector3,react
 		v -= support.speed_at(at)
 	var closing := -v.dot(n)
 	if closing<=3.25: return
+	foot.transmitted = true
 	var hit := Strike.new()
 	hit.kind = "cluster"
 	hit.speed = closing
@@ -4419,6 +4702,10 @@ func _step_feet(active: Dictionary) -> void:
 			continue
 		var before := foot.law.spent
 		var reaction := foot.law.reaction(gap.dot(n))
+		# A settled contact is a single episode. Re-arm only after
+		# unloading and opening a real gap larger than the contact slop.
+		if foot.landing and reaction<=0. and gap.dot(n)<foot.law.permanent-.005:
+			foot.transmitted = false
 		if foot.landing and foot.support and not foot.transmitted and reaction>0.:
 			_transmit(foot,g,below,at,n,reaction)
 		compression_work += foot.law.spent-before
@@ -4711,7 +4998,9 @@ func _snapshot(u: Unit,pose: Transform3D,center: Vector3,v: Vector3,w: Vector3,d
 	_packet[j+5] = v
 	_packet[j+6] = w
 	var mask := 15
-	if u.ids.size()!=4:
+	if u.ids.size()==1:
+		mask = 1<<lanes[u.ids[0]]
+	elif u.ids.size()!=4:
 		mask = 0
 		for id in u.ids: mask |= 1<<lanes[id]
 	_packet[j+12] = Vector3(mask,u.mass,0)
@@ -5512,12 +5801,61 @@ static func _sync_seat(node: FloorFrame.Support,origin: Vector3,dt := 1./90.,spl
 	node.proxy = node.pose
 
 var hanging_seats := 0
+var _native_ground := -1 if "--script-ground" not in OS.get_cmdline_user_args() else 0
+var native_ground_contacts := 0
+var _native_corners := "--script-corners" not in OS.get_cmdline_user_args() and _native_ground!=0
+var native_corner_queries := 0
+class GroundCorners:
+	var spans: Array[AABB]
+	var rest := PackedVector3Array()
+	func _init(p: Part) -> void:
+		spans = p.spans
+		rest.resize(16*spans.size())
+		var j := 0
+		for box in spans:
+			for i in 8:
+				rest[j] = p.pos+box.get_endpoint(i)
+				j += 2
+var _ground_corners: Dictionary[Part,GroundCorners] = {}
+
+# A cut replaces the entire span array. Only material corners are cached.
+# Pose, strain, contact boundaries and rubble height are sampled every step.
+func _project_corners(p: Part,pose: Transform3D,top: float) -> PackedVector3Array:
+	var cache: GroundCorners = _ground_corners.get(p)
+	if not cache or not is_same(cache.spans,p.spans):
+		cache = GroundCorners.new(p)
+		_ground_corners[p] = cache
+	var grid := p.plate!=null and p.plate.active
+	var frame := p.frame
+	var lo := _ground_plane.position
+	var hi := _ground_plane.end
+	var height := Vector3(lo.x,top,lo.z)
+	var loss := p.loss()
+	var member := Vector3(p.pos.y,loss,p.size.y)
+	var query := PackedVector3Array([Vector3(-68,int(grid),int(p.fitted)),
+		pose.basis.x,pose.basis.y,pose.basis.z,pose.origin,
+		frame.basis.x,frame.basis.y,frame.basis.z,frame.origin,
+		member,height,Vector3(hi.x,top-height.y,hi.z),Vector3(loss-member.y,0,0)])
+	if grid: query.append_array(p.plate.grid)
+	query.append_array(cache.rest)
+	var result: PackedVector3Array = kernel.solve(query)
+	if result.size()!=query.size() or result[0].x!=68.:
+		_native_corners = false
+		return PackedVector3Array()
+	native_corner_queries += 1
+	return result
+
 var _seat_ray := PhysicsRayQueryParameters3D.create(Vector3.ZERO,Vector3.DOWN,8)
 
 # Only settled fragments publish layer 8. Sweep from the incoming side
 # of the free end. A pile's bounding height alone cannot stop a floor.
 func _rubble_height(pt: Vector3,node: FloorFrame.Support) -> float:
+	var point := to_global(pt)
+	if pile._coverage and global_basis==Basis.IDENTITY:
+		var key := PileStore.Coverage.cell(point)
+		if point.y>.001+float(pile._coverage.heights.get(key,-INF)): return -INF
 	var depth := maxf(.025,-node.speed_at(pt).y*get_physics_process_delta_time()+.01)
+	if pile._coverage and global_basis==Basis.IDENTITY and not pile._coverage.crosses(point,depth): return -INF
 	_seat_ray.from = to_global(pt+Vector3.UP*depth)
 	_seat_ray.to = to_global(pt+Vector3.DOWN*.001)
 	var hit := get_world_3d().direct_space_state.intersect_ray(_seat_ray)
@@ -5532,27 +5870,95 @@ func _ground_hanging(node: FloorFrame.Support) -> void:
 	if node.below and node.axial_load>=0.: return
 	var ground := _ground_plane.end.y
 	var top := maxf(ground,pile._parked_top) if recover_bays else ground
-	if (node.pose*u.envelope).position.y>top+.001: return
+	var envelope := node.pose*u.envelope
+	if envelope.position.y>top+.001: return
+	if recover_bays and pile._coverage and global_basis==Basis.IDENTITY:
+		var y: float = pile._coverage.highest(global_transform*envelope)-global_position.y
+		top = maxf(ground,minf(top,y))
+		if envelope.position.y>top+.001: return
+	# A grid interpolation is a convex combination. Its most negative
+	# projected sample is a conservative bound for every deformed span,
+	# including corners inherited from an earlier tear.
+	var drop := 0.
+	var grid := u.plate.active and not u.plate.grid.is_empty()
+	if grid:
+		var up := node.pose.basis.transposed().y
+		for delta in u.plate.grid: drop = minf(drop,up.dot(delta))
 	var points := PackedVector3Array()
 	var levels := PackedFloat32Array()
+	var plane_lo := _ground_plane.position
+	var plane_hi := _ground_plane.end
 	for id in u.ids:
 		for p: Part in [floors[id],columns[id]]:
 			if not p.alive or _feet.has(p): continue
 			# Seated posts transfer load to the floor below. Only a free
 			# end or the actual slab can generate a new ground constraint.
 			if p.role==0 and node.below and link_area(id)>.01: continue
+			var world := node.pose*p.frame if p.fitted else node.pose
+			var rigid := not p.plate or not p.plate.active
+			var bounded := grid and p.plate==u.plate
+			if rigid:
+				if (world*p.visible_bounds()).position.y>top+.001: continue
+			elif bounded and (world*p.bounds).position.y+drop>top+.001: continue
+			# Adjacent voxel spans share corners. Reuse the query only for
+			# this part and pose. Replay coincident contacts in source order
+			# so every solver sweep retains the same constraints and weights.
+			var shared := p.vox!=null and p.spans.size()>=4
+			var samples: Dictionary[Vector3,int] = {}
+			if shared and _native_corners and kernel and (rigid or (bounded and p.plate.grid.size()==25)):
+				var rows := _project_corners(p,node.pose,top)
+				if rows:
+					var first := int(rows[0].z)
+					for j in range(first,first+int(rows[0].y)*2,2):
+						var local := rows[j]
+						var point := rows[j+1]
+						var seat := ground
+						if point.y>ground+.001:
+							var previous: int = samples.get(local,-2)
+							if previous==-1: continue
+							if previous>=0:
+								seat = levels[previous]
+								hanging_seats += 1
+							else:
+								seat = _rubble_height(point,node)
+								samples[local] = -1 if seat==-INF else levels.size()
+								if seat==-INF: continue
+						levels.append(seat)
+						points.append(local)
+					continue
 			for box: AABB in p.spans if p.vox else [AABB(-.5*p.size,p.size)]:
+				if p.vox and (rigid or bounded):
+					var span := p.deformed_span(box) if rigid and p.loss()!=0. else box
+					span.position += p.pos
+					if (world*span).position.y+(0. if rigid else drop)>top+.003: continue
 				for i in 8:
-					var x := p.deformed_point(p.pos+box.get_endpoint(i))
+					var rest := p.pos+box.get_endpoint(i)
+					if shared:
+						if samples.has(rest):
+							var saved := samples[rest]
+							if saved==0: continue
+							if saved<0: hanging_seats += 1
+							points.append(points[absi(saved)-1])
+							levels.append(levels[absi(saved)-1])
+							continue
+						samples[rest] = 0
+					var x := p.deformed_point(rest)
 					var pt := node.pose*x
 					if pt.y>top+.001: continue
-					if pt.x<_ground_plane.position.x or pt.x>_ground_plane.end.x or pt.z<_ground_plane.position.z or pt.z>_ground_plane.end.z: continue
+					if pt.x<plane_lo.x or pt.x>plane_hi.x or pt.z<plane_lo.z or pt.z>plane_hi.z: continue
 					var seat := ground if pt.y<=ground+.001 else _rubble_height(pt,node)
 					if seat==-INF: continue
 					levels.append(seat)
 					points.append(x)
+					if shared: samples[rest] = points.size() if pt.y<=ground+.001 else -points.size()
 	if points:
-		node.ground_contact(points,ground,materials.friction,levels)
+		if _native_ground<0 and kernel:
+			var probe: PackedVector3Array = kernel.solve(PackedVector3Array([Vector3(-67,0,0)]))
+			_native_ground = int(probe.size()==1 and probe[0]==Vector3(67,1,0))
+		if _native_ground==1 and node.ground_contact_native(kernel,points,ground,materials.friction,levels):
+			native_ground_contacts += 1
+		else:
+			node.ground_contact(points,ground,materials.friction,levels)
 		ground_contacts += 1
 
 var _trace_rows := "--cell-trace" in OS.get_cmdline_user_args()
@@ -5625,6 +6031,15 @@ func _step_supported(dt: float) -> void:
 		tick_cost[20] += Time.get_ticks_usec()-timer
 		timer = Time.get_ticks_usec()
 	var grouped := _batch_fits and kernel!=null
+	var stream := not grouped and kernel!=null and _cap_mode!=0 and not village and material_network and _spatial_frame and _end_flex
+	if stream and _cap_mode<0:
+		var flag: PackedVector3Array = kernel.solve(PackedVector3Array([Vector3(-70,0,0)]))
+		_cap_mode = int(flag.size()==1 and flag[0]==Vector3(70,1,0))
+		stream = _cap_mode!=0
+	var head := 1
+	if stream:
+		_cap_rows.resize(1+11*fixed.units.size())
+		_cap_units.clear()
 	for u in fixed.units:
 		var node: FloorFrame.Support = _standing[u]
 		var lower := node.below.pose if node.below else (node.pose if u.level>0 else Transform3D.IDENTITY)
@@ -5633,9 +6048,75 @@ func _step_supported(dt: float) -> void:
 		if u.end_changed or (node.last_fit*node.pivot).distance_squared_to(rel*node.pivot)>.000004 or (node.last_fit.basis.y-rel.basis.y).length_squared()>.00000009 or (_seat_reactions and (node.last_fit.basis.x-rel.basis.x).length_squared()>.00000009):
 			u.end_changed = false
 			node.last_fit = rel
+			if stream:
+				if not u.retired and not u.remnant and u.ids.size()==1 and columns[u.ids[0]].alive:
+					var id := u.ids[0]
+					var post := columns[id]
+					var slab := floors[id]
+					var base := floors[id-16] if id>=16 else null
+					var lever := 3.
+					if u.level>0 and slab.alive and base and base.alive:
+						var fold: LocalFold = _folds.get(id)
+						if not fold: lever = 0.
+						elif not fold.torn: lever = fold.lever.x+2.*fold.lever.z
+					_cap_units.append(u)
+					_cap_rows[head] = Vector3(id+1,int(slab.fitted),int(base!=null and base.fitted))
+					_cap_rows[head+1] = rel.basis.x
+					_cap_rows[head+2] = rel.basis.y
+					_cap_rows[head+3] = rel.basis.z
+					_cap_rows[head+4] = rel.origin
+					_cap_rows[head+5] = post.pos
+					_cap_rows[head+9] = Vector3(post.size.y,post.size.x,post.size.z)
+					_cap_rows[head+10] = Vector3(slab.size.x,slab.size.z,lever)
+					if slab.fitted or (base and base.fitted):
+						var h := Vector3.UP*(post.size.y*.5)
+						if slab.fitted:
+							var frame := slab.frame
+							_cap_rows[head+6] = frame*(post.pos+h)
+							_cap_rows[head+8] = frame*(post.pos-h)
+						if base and base.fitted: _cap_rows[head+7] = base.frame*(post.pos-h)
+					head += 11
+					continue
+				# Multi-post groups, missing columns and remnant carriers
+				# keep the normal code path. Flush before their side effects.
+				if head>1:
+					_commit_caps()
+					_cap_rows.resize(1+11*fixed.units.size())
+					head = 1
 			_fit_members(u,rel,grouped)
+	if head>1: _commit_caps()
 	if grouped: _commit_fits()
 	if _detail_trace: tick_cost[21] += Time.get_ticks_usec()-timer
+
+var _cap_mode := 0 if "--script-caps" in OS.get_cmdline_user_args() else -1
+var _cap_rows := PackedVector3Array()
+var _cap_units: Array[Unit] = []
+var stream_members := 0
+
+func _commit_caps() -> void:
+	_cap_rows.resize(1+11*_cap_units.size())
+	_cap_rows[0] = Vector3(-70,_cap_units.size(),0)
+	var result: PackedVector3Array = kernel.solve(_cap_rows)
+	if result.size()!=_cap_rows.size() or result[0].x!=70.:
+		push_error("Invalid supported column batch")
+		_cap_mode = 0
+		for u in _cap_units:
+			var seat: FloorFrame.Support = _standing[u]
+			_fit_members(u,seat.last_fit)
+		_cap_units.clear()
+		return
+	stream_members += _cap_units.size()
+	var row := 1
+	for u in _cap_units:
+		var bend := result[row+3]
+		if bend.x!=0.:
+			var slab := floors[u.ids[0]]
+			if _load_panel(u,slab,absf(bend.x)==1.,bend.y+bend.z,signf(bend.x)): cap_bends += 1
+		u.post_epoch = 0.
+		if _rest_plans: u.rest_ids.clear()
+		_accept_members(u,result,row,-1,1)
+		row += 11
+	_cap_units.clear()
 
 # Shape indices stay stable until the next voxel commit. Only transform
 # proxies in a changed bay. A moving column has its own axis update.
@@ -5899,7 +6380,7 @@ func _transfer_ball_impulse(g: Cluster) -> void:
 	var impulse := minf(g.mass*5.5,speed*5.)
 	body.apply_impulse(-(pose.basis*_strike.normal)*impulse,pose*_strike.point-body.position)
 	# A glancing nick can impart spin without shearing the entire bay.
-	g.work += impulse/maxf(g.mass,1.)*minf(1.,blast_radius*.31)
+	if not contract_front: g.work += impulse/maxf(g.mass,1.)*minf(1.,blast_radius*.31)
 	g.shock_point = g.pose.affine_inverse()*_hit_source
 
 func dynamic_count() -> int:
@@ -5976,8 +6457,10 @@ func _split(g: Cluster,level: int,side: int,shock: float,contact: Vector3) -> vo
 		if joint_link and not joint_link.released:
 			left.body.remove_collision_exception_with(right.body)
 			right.body.remove_collision_exception_with(left.body)
-		# A closing lip has slack now but may engage later as the
-		# section rotates. Keep every surviving anchor with its own gauge.
+		# The native network marks a socket broken only once the section
+		# or all its tensile paths are gone. Opening collision alone
+		# (released), a manual split and the script hinge still allow bars.
+		var spent_native: bool = material_network and kernel!=null and joint_link!=null and joint_link.broken
 		for id in right.units[0].ids:
 			if not columns[id].alive or not floors[id-16].alive or unit_of[id-16]!=left.units[0]: continue
 			var post := columns[id]
@@ -5986,7 +6469,7 @@ func _split(g: Cluster,level: int,side: int,shock: float,contact: Vector3) -> vo
 			var base := Vector3(root.x,seat.pos.y,root.z)
 			var span := Vector3.RIGHT if (id&1)==0 else Vector3.BACK
 			rods.attach_bundle(left.units[0],right.units[0],seat,post,base,root+Vector3.UP*.41,
-					span*.62,.41+.36*post.section)
+					span*.62,.41+.36*post.section,0. if spent_native else 1.)
 		_forget_seam(right.units[0])
 		_pending_seams.erase(g)
 		g.decks.clear()
@@ -6094,8 +6577,9 @@ func _loosen_span(g: Cluster,p: Part,kind: int,energy: float,contact: Vector3,of
 		pile_moment += pose.origin*weight
 		return
 	var peel := (pose.origin-contact).normalized()
-	if not recover_bays: velocity += peel*energy*(1.3 if kind==0 else 2.1)
-	pile.deposit(pose,dim,kind,velocity,spin,energy*10.,p.id+index,weight if recover_bays else 0.)
+	if not recover_bays and not contract_front: velocity += peel*energy*(1.3 if kind==0 else 2.1)
+	pile.deposit(pose,dim,kind,velocity,spin,energy*10.,p.id+index,weight if recover_bays else 0.,contract_front,
+		p.code if recover_bays and p.role==1 else Color.TRANSPARENT,contact)
 	if kind==2:
 		bent_steel += 1
 	else:
@@ -6222,7 +6706,8 @@ func _landing(g: Cluster,u: Unit,speed: float,dt: float) -> bool:
 	for id in u.ids:
 		var p := columns[id]
 		if not p.alive or p.section<=.01 or _feet.has(p): continue
-		var sole := g.pose*p.deformed_point(p.pos-Vector3.UP*.5*p.size.y)
+		var toe: Vector3 = p.deformed_point(p.pos-Vector3.UP*.5*p.size.y)
+		var sole: Vector3 = g.pose*toe
 		query.from = global_position+sole+Vector3.UP*.22
 		query.to = global_position+sole-Vector3.UP*(speed*dt+.035)
 		var hit := space.intersect_ray(query)
@@ -6258,7 +6743,11 @@ func _landing(g: Cluster,u: Unit,speed: float,dt: float) -> bool:
 		if seat:
 			foot.seat_part = seat
 			foot.support = unit_of[seat.cell]
-		foot.anchor = base.affine_inverse()*(hit.position-hit.normal*p.shortening)
+		# The compression law subtracts its permanent stroke from approach.
+		# Reference the measured toe to that datum along the contact normal
+		# and keep the actual hit fixed in the receiving body's frame.
+		foot.sole = toe-g.pose.basis.inverse()*hit.normal*foot.law.permanent
+		foot.anchor = base.affine_inverse()*hit.position
 		foot.normal = base.basis.inverse()*hit.normal
 		foot.landing = true
 		made = true
@@ -6337,7 +6826,8 @@ func _disassemble_stub(g: Cluster) -> bool:
 			var size := box.size*Vector3(1.,p.axial_scale(),1.)
 			var weight := p.mass*box.get_volume()/p.bounds.get_volume()
 			var v := body.linear_velocity+body.angular_velocity.cross(pose.origin-body.position)
-			pile.deposit(pose,size,kind,v,body.angular_velocity,v.length(),p.id+i,weight,true)
+			pile.deposit(pose,size,kind,v,body.angular_velocity,v.length(),p.id+i,weight,true,
+				p.code if p.role==1 else Color.TRANSPARENT)
 			disassembled_pieces += 1
 			disassembled_mass += weight
 		salvage -= p.value*p.fraction
@@ -6433,16 +6923,38 @@ func _check_motion(g: Cluster,dt: float) -> bool:
 			impact.emit(contact,g.pose.basis*g.shock_normal,clampf(shock*.11,.24,1.))
 			_recover = .08
 	var span := g.hi-g.lo+1
-	var isolated := recover_bays and retain_panels and g.units.size()==1 and g.units[0].ids.size()==1
+	var isolated := (recover_bays or contract_front) and retain_panels and g.units.size()==1 and g.units[0].ids.size()==1
 	if isolated and (_cross_joint.has(g.units[0]) or _cross_upper.has(g.units[0])):
 		g.work = 0.
 		return false
 	if isolated and floors[g.units[0].ids[0]].alive:
-		if g.landed and shock>1. and up.y>.78 and _landing(g,g.units[0],shock,dt):
+		# Even a one-deck stack can wrap the actual collision owner. Refit
+		# the leaf so the crush foot and a rigid post never act together.
+		if g.landed and shock>1. and up.y>.78 and _landing(g.deck(g.units[0]),g.units[0],shock,dt):
 			g.work = 0.
 			g.landed = false
 			return true
 		return _retained_impact(g,contact,shock)
+	if contract_front and g.units.size()==1:
+		# A rigid group can take many small contact pulses during a descent.
+		# Use the normal impact of this contact, not its accumulated motion.
+		var u := g.units[0]
+		var web := 0.
+		for id in u.ids:
+			var slab := floors[id]
+			if slab.alive: web += slab.fraction
+		web /= maxf(1.,u.ids.size())
+		g.work = 0.
+		g.fatigue = 0.
+		if shock<=1.: return false
+		var impact_energy := shock*shock*.5
+		var resistance := lerpf(5.,56.,web)*(.62+.38*absf(up.dot(g.pose.basis*g.shock_normal)))
+		if impact_energy<resistance: return false
+		if u.ids.size()>1 and _resplit(g,contact,shock): return true
+		if web<.3:
+			_crumble(g,contact,shock,u)
+			return true
+		return false
 	# Only actual contact at the lower end can crush the foot.
 	if shock>1. and up.y>.78 and g.shock_point.y<=(g.lo+1)*H+.15:
 		for u in g.units:
@@ -6588,6 +7100,8 @@ func prepare_tick(dt: float) -> void:
 		for d in g.physical():
 			var b := d.body as Body
 			var spent := 0.
+			if _unmeasured and b.bearing and b.linear_velocity.length_squared()<1.:
+				_measure_landed(d)
 			if recover_bays and pile.deposited: _sample_rubble_seat(b)
 			if b.contact and not b.sleeping and b.crush_speed>.55 and b.crush_impulse>0.:
 				# Jolt already applied the impulse. Use local work as a
@@ -6797,6 +7311,36 @@ var _end_flex := "--centre-strain" not in OS.get_cmdline_user_args()
 var cap_bends := 0
 var panes_racked := 0
 var _pane_clearance := "--legacy-glass" not in OS.get_cmdline_user_args()
+
+# Window dimensions and setting blocks are fixed after the facade is built.
+# Ownership, survival, drift and stress remain live for every fit.
+class PaneLimit:
+	var gauge: float
+	var gap: float
+
+class GlazingPlan:
+	var panes: Array[Part] = []
+	var limits: Dictionary[Part,PaneLimit] = {}
+	var min_slip_squared := INF
+	func _init(strip: Strip) -> void:
+		for part in strip.parts:
+			if part.role!=2 or part.material!=Surface.GLASS: continue
+			var width := maxf(part.size.x,part.size.z)
+			var height := part.size.y
+			var clearance := .011+.007*fposmod(part.id*.618033989,1.)
+			var limit := PaneLimit.new()
+			limit.gauge = Vector2(width,height).length()
+			limit.gap = 2.*clearance*(width+height)/limit.gauge
+			panes.append(part)
+			limits[part] = limit
+			# The diagonal can only grow by |slip|*height. Check the
+			# closure branch too. Leave 0.1 mm for float roundoff.
+			var gain := maxf(height*limit.gauge/maxf(.001,sqrt(width*width+height*height)),.46*limit.gauge)
+			var slip := maxf(0.,limit.gap-.0001)/gain
+			min_slip_squared = minf(min_slip_squared,slip*slip)
+
+var _glazing_plans: Dictionary[Strip,GlazingPlan] = {}
+
 func _cap_rotation(u: Unit,rel: Transform3D) -> void:
 	if u.level==0 or u.retired or u.remnant: return
 	for id in u.ids:
@@ -6829,6 +7373,12 @@ func _fit_members(u: Unit,rel: Transform3D,grouped := false) -> void:
 	if not kernel or u.remnant:
 		if grouped: _commit_fits()
 		for id in u.ids: fit_post(columns[id],rel)
+		return
+	if u.ids.size()==1 and not columns[u.ids[0]].alive:
+		# No member to submit. Keep the same rail transition as a dead
+		# member inside a multi-cell fit without allocating a packet.
+		u.rest_ids.clear()
+		_release_rails(u)
 		return
 	# Rest lengths and material coordinates belong to the unit. Transfer
 	# the array to avoid COW while patching only deformed endpoints.
@@ -6948,7 +7498,17 @@ func _accept_members(u: Unit,result: PackedVector3Array,start: int,base: int,n: 
 		if not advance and not glazing: continue
 		wall.damage = maxi(wall.damage,stage)
 		var local := floors[id].frame.basis.transposed()*wall.anchor
-		for part in strip.parts:
+		var candidates := strip.parts
+		var plan: GlazingPlan
+		if glazing:
+			plan = _glazing_plans.get(strip)
+			if not plan:
+				plan = GlazingPlan.new(strip)
+				_glazing_plans[strip] = plan
+			if not advance:
+				if stage!=3 and local.length_squared()<plan.min_slip_squared: continue
+				candidates = plan.panes
+		for part in candidates:
 			if part.role!=2 or not part.alive: continue
 			var glass := part.material==Surface.GLASS
 			if not glass and (not advance or stage<2): continue
@@ -6959,10 +7519,9 @@ func _accept_members(u: Unit,result: PackedVector3Array,start: int,base: int,n: 
 					# Glass cannot rack indefinitely while the frame is still
 					# holding. Use the long diagonal and local closure only.
 					var width := maxf(part.size.x,part.size.z)
-					var gauge := Vector2(width,part.size.y).length()
-					var clearance := .011+.007*fposmod(part.id*.618033989,1.)
-					var gap := 2.*clearance*(width+part.size.y)/gauge
-					var travel := gauge*strain
+					var pane := plan.limits[part]
+					var gap := pane.gap
+					var travel := pane.gauge*strain
 					if travel<=gap: continue
 					var stress := minf(1.,(travel-gap)/(gap+.012))
 					var prior: SkinDamage = _skin_fronts.get(part)
@@ -7123,6 +7682,8 @@ func _load_contact(deck: Cluster,body: Body,work: float) -> void:
 	var along_x := absf(moment.z)>absf(moment.x)
 	var speed := sqrt(2.*work/deck.mass)
 	var arm := at-slab.pos
+	if recover_bays and retain_panels and deck!=fixed and not _standing.has(u):
+		front.bend_impact(slab,arm,force,work,deck.mass)
 	var hinge := _load_panel(u,slab,along_x,signf(force.y)*minf(1.2,speed*.095),arm.x if along_x else arm.z)
 	if hinge:
 		var torque := (at-hinge.pin).cross(force).dot(hinge.axis)
@@ -7244,7 +7805,7 @@ func _crack_panel(fold: LocalFold,u: Unit,stage: int) -> void:
 	var rake := fold.lever*signf(fold.angle)*fold.length*(.13+.16*grain)
 	var entry := offset+across*(width*.56)-rake
 	var end := offset-across*(width*.57)+rake
-	front.request(slab,entry,end,stage)
+	front.bend_request(slab,entry,end,stage)
 	# Only cut a pane where the trace actually exits the slab. Its rail
 	# can also rack independently. Translation of the whole folded strip
 	# is not a reason to detach every panel mounted on it.

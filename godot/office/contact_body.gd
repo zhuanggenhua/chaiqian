@@ -46,13 +46,6 @@ var wall_ids: Dictionary = {}
 var wall_hits: Dictionary = {}
 
 func read_manifold(state: PhysicsDirectBodyState3D) -> void:
-	# Apply the same energy ceiling after a solver impulse as at spawn.
-	# A chip squeezed between two heavy bodies can otherwise fly far above
-	# the site and delay inspection while Jolt integrates the entire arc.
-	if loose_contact:
-		var v := state.linear_velocity
-		if v.length_squared()>FRAGMENT_SPEED*FRAGMENT_SPEED:
-			state.linear_velocity = v.limit_length(FRAGMENT_SPEED)
 	var contacts := state.get_contact_count()
 	var cross_site := not loose_contact and not foreign_tiles.is_empty()
 	if contacts and cross_site and (not contact_kernel or not wall_ids.is_empty()):

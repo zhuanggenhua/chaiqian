@@ -143,7 +143,7 @@ func _trial(resident: bool,split: bool) -> void:
 				var expected := s.pose.translated_local(d.center)
 				check(id==carrier[u] and (rid==rids[u])==resident and (id==ids[u])==resident,"Changed carrier identity")
 				check(PhysicsServer3D.body_get_space(rid)==space and PhysicsServer3D.body_get_object_instance_id(rid)==id,"Lost server identity or space")
-				check(PhysicsServer3D.body_get_mode(rid)==PhysicsServer3D.BODY_MODE_RIGID and not b.freeze and not b.custom_integrator and b.collision_mask==1,"Released carrier still constrained")
+				check(PhysicsServer3D.body_get_mode(rid)==PhysicsServer3D.BODY_MODE_RIGID and not b.freeze and not b.custom_integrator and b.collision_mask==5,"Released carrier still constrained")
 				check(b.max_contacts_reported==t.report_capacity,"Contact capacity changed on released carrier")
 				check(t._owners.get(id)==d and not t._prepared.has(u) and not t._standing.has(u),"Stale carrier owner")
 				check(t._ranges.get(u)==Vector2i(0,d.shape_parts.size()),"Obsolete local slot range")

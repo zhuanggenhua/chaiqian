@@ -8,6 +8,8 @@ const Facade = preload("res://office/facade.gdshader")
 const Tenement = preload("res://village/tenement.gd")
 const Plate = preload("res://office/plate_field.gd")
 const H := 3.6
+const TRANSFER_OFFICE: int = -2
+var balance_site: bool = false
 enum Surface { CONCRETE, GLASS, STEEL }
 signal material_break(at: Vector3,normal: Vector3,material: int,energy: float)
 signal loose_brick(pose: Transform3D,size: Vector3,seed_id: int)
@@ -501,6 +503,7 @@ class Cut:
 
 
 	func prepare_surface() -> void:
+		if Web.pack_contacts and grid.finish==Volume.Finish.SLAB: Web.prepare_contacts(grid)
 		# Each RD job builds its own private resource. The dummy renderer's
 		# mesh RID allocator is not concurrent. On non-RD backends workers
 		# supply only arrays and apply_cut creates the mesh on the main thread.
@@ -613,6 +616,8 @@ var fixed: Cluster
 var mat: ShaderMaterial
 var skin: ShaderMaterial
 var cut_mat: ShaderMaterial
+var rigid_skin: ShaderMaterial
+var rigid_cut: ShaderMaterial
 var frame_only := false
 var village := false
 var _edits: Array[Cut] = []
@@ -642,6 +647,9 @@ var salvage := 0.0
 # entire bay for the rubble simulation does not count as a second cut.
 var cut_volume := 0.
 var arcade_ball := false
+## Main campaign office. Only the shopfront's through-saw works in a plane.
+## All other impacts use each part's full three-dimensional rest distance.
+var contract_front := false
 var site_id := -1
 
 # Prepare only immutable source values ahead of a reset. Every playthrough
@@ -653,6 +661,33 @@ class Catalogue:
 	var units: Array[Unit] = []
 	var parts: Array[Part] = []
 	var batches := {}
+
+	# Retain the office's panel IDs per bay, windows, floor heights and
+	# roof setbacks. The open storey exposes the actual transfer columns.
+	# Each changed box is shared by picking, cuts, Jolt and the renderer.
+	static func stepped_office() -> Array:
+		var layout: Array = []
+		for source: Array in preload("res://office/panels.json").data:
+			var level: int = int(source[0]) >> 4
+			var member: int = int(source[1])
+			if level==4 and member>1:
+				continue
+			var row: Array = source.duplicate()
+			if level>4 or (level==4 and member==1):
+				row[4] += 155.
+				row[6] -= 80.
+			if member==0 and level<4:
+				row[7] = 96.
+				row[9] = 96.
+			if member==1 and level==4:
+				# A thicker deck with a matching shorter post, no overlap.
+				row[5] -= 8.
+				row[8] += 16.
+			elif member==0 and level==4:
+				row[5] -= 8.
+				row[8] -= 16.
+			layout.append(row)
+		return layout
 
 	func _init() -> void:
 		columns.resize(256)
@@ -993,27 +1028,41 @@ func _assemble_net() -> void:
 		print("MATERIAL cells=",unit_of.size()-unit_of.count(null)," carriers=",units.size()," width=",strands)
 
 
+func _surface_material(shader: Shader) -> ShaderMaterial:
+	var material := ShaderMaterial.new()
+	material.shader = shader
+	material.set_shader_parameter("stone_tex",preload("res://office/mineral.webp"))
+	material.set_shader_parameter("metal_tex",preload("res://office/steel-wear.webp"))
+	material.set_shader_parameter("signs_tex",preload("res://office/T_shop_names.png"))
+	return material
+
 func build() -> void:
+	balance_site = site_id==TRANSFER_OFFICE and not village and individual_bays
 	worker_mesh = RenderingServer.get_rendering_device()!=null
-	mat = ShaderMaterial.new()
-	mat.shader = preload("res://village/walls.gdshader") if village else Facade
-	mat.set_shader_parameter("stone_tex",preload("res://office/mineral.webp"))
-	mat.set_shader_parameter("metal_tex",preload("res://office/steel-wear.webp"))
-	mat.set_shader_parameter("signs_tex",preload("res://office/T_shop_names.png"))
+	mat = _surface_material(preload("res://village/walls.gdshader") if village else Facade)
 	if site_id==6: mat.set_shader_parameter("palette",1)
 	skin = mat.duplicate()
 	skin.set_shader_parameter("patch",true)
 	cut_mat = skin.duplicate()
 	cut_mat.set_shader_parameter("section",true)
+	if not village:
+		rigid_skin = _surface_material(preload("res://office/rigid_slab.gdshader"))
+		rigid_cut = rigid_skin.duplicate()
+		rigid_cut.set_shader_parameter("section",true)
 	var cube := BoxMesh.new()
 	cube.material = mat
 	material_network = material_network and not village and surface_kernel!=null
 	if not village and DisplayServer.get_name()!="headless":
 		cube.subdivide_width = 2
 		cube.subdivide_depth = 2
-	if village or not catalogue: catalogue = Catalogue.new()
+	if village or not catalogue or balance_site: catalogue = Catalogue.new()
 	var custom: Array = load("res://village/site_kit.gd").panels(site_id==7) if site_id>=6 else []
+	if balance_site: custom = Catalogue.stepped_office()
 	catalogue.prepare(0,village,custom)
+	if balance_site:
+		for p: Part in catalogue.parts:
+			if p.role==0: p.mass *= p.size.x*p.size.z*p.size.y/(.69*.69*3.26)
+			elif p.role==1: p.mass *= p.size.y/.34
 	assert(custom or catalogue.parts.size()==(Tenement.panels().size() if village else 3921))
 	if not village: catalogue.separate_windows()
 	columns = catalogue.columns
@@ -1070,6 +1119,9 @@ func set_frame(value: bool) -> void:
 	frame_only = value
 	for m: ShaderMaterial in [mat,skin,cut_mat]:
 		m.set_shader_parameter("frame_only",value)
+	if rigid_skin:
+		rigid_skin.set_shader_parameter("frame_only",value)
+		rigid_cut.set_shader_parameter("frame_only",value)
 	for p in parts:
 		if p.patch: p.patch.visible = not value or p.role<2
 
@@ -1169,7 +1221,7 @@ func hide_part(p: Part, retire_batch := false) -> void:
 func apply_cut(job: Cut) -> void:
 	if job.native_surface: native_surfaces += 1
 	var p := job.p
-	if job.deleted==0 and not p.branch: return
+	if job.deleted==0 and not p.branch and not job.children: return
 	if p.role<2: unit_of[p.cell].tile_dirty = true
 	p.rim = job.rim
 	p.centroid = job.centroid
@@ -1627,7 +1679,50 @@ func sweep_ball(start: Vector3,motion: Vector3,radius: float) -> Dictionary:
 var _dust_only := "--dust-only" in OS.get_cmdline_user_args()
 var recover_bays: bool = false
 
-func request_cut(at: Vector3,radius: float,target: Unit=null, core_scale := 1.,lip: Unit=null,lip_axis := Vector3.ZERO,tear_grain := -1.) -> bool:
+# The opening tool has a radial falloff. Brittle finishes reach the edge
+# of its envelope. Structural material requires a residual damage fraction
+# before a voxel is severed, even with direct line of sight.
+const CORE_THRESHOLD := .24
+
+static func _chord(box: AABB,a: Vector3,b: Vector3) -> float:
+	var from: Variant = box.intersects_segment(a,b)
+	if from==null: return 0.
+	var to: Variant = box.intersects_segment(b,a)
+	if to==null: return 0.
+	return (from as Vector3).distance_to(to)
+
+# Count existing solid material on the path to the closest face. Published
+# spans contain holes, so a later action can reach through a new opening.
+# Work in each member's rest frame, including compressed and tilted floors.
+static func _crossed(p: Part,a: Vector3,b: Vector3) -> float:
+	var bounds := AABB(-p.size*.5,p.size)
+	var depth := _chord(bounds,a,b)
+	if depth<=0. or not p.vox: return depth
+	var solid := 0.
+	for span in p.spans: solid += _chord(span,a,b)
+	return minf(depth,solid)
+
+func _surface_damage() -> void:
+	var core: Array[Cut] = []
+	for job in _edits:
+		if job.p.role<2: core.append(job)
+	# Keep the pre-cut snapshot for all recipients of this one action.
+	for job in core:
+		var part := job.p
+		var half := part.size*.5
+		var face := job.origin.clamp(-half,half)
+		var at := unit_of[part.cell].motion*part.deformed_point(part.pos+face)
+		for other in core:
+			if other==job: continue
+			var p := other.p
+			var local := unit_of[p.cell].motion.affine_inverse()*at
+			var target := p.rest_point(local)-p.pos
+			job.radius -= 2.*_crossed(p,other.origin,target)
+			if job.radius<=0.: break
+		if job.radius<=0. or job.origin.distance_to(face)>job.radius+.23:
+			_edits.erase(job)
+
+func request_cut(at: Vector3,radius: float,target: Unit=null, core_scale := 1.,lip: Unit=null,lip_axis := Vector3.ZERO,tear_grain := -1.,surface_load := false,stroke := false) -> bool:
 	if _task>=0: return false
 	if lip and (village or not target or target.retired): return false
 	start_usec = Time.get_ticks_usec()
@@ -1641,6 +1736,8 @@ func request_cut(at: Vector3,radius: float,target: Unit=null, core_scale := 1.,l
 				var pose := u.motion if stack==fixed else g.pose
 				var local := target.motion.affine_inverse()*at if lip else pose.affine_inverse()*at
 				var reach := radius
+				var row := contract_front and stroke and stack==fixed and not target and not lip
+				if row: local.z = clampf(local.z,u.envelope.position.z,u.envelope.end.z)
 				if lip:
 					# Asymmetric pullout. The other lip can remain almost whole.
 					var grain := tear_grain if tear_grain>=0. else fposmod((u.level+target.quadrant*13)*.381966,1.)
@@ -1651,11 +1748,13 @@ func request_cut(at: Vector3,radius: float,target: Unit=null, core_scale := 1.,l
 					if not p.alive or (lip and p.role==0): continue
 					var probe := local if not p.plate else material_point
 					var v := (p.frame.affine_inverse()*probe if p.fitted and not lip else probe)-p.pos
+					if row: v.z = 0.
 					var size := p.size
 					if p.fitted or p.shortening>0.:
 						v.y -= .5*p.loss()
 						size.y -= p.loss()
 					var r := reach*core_scale if p.role<2 else reach
+					if surface_load and p.role<2: r *= 1.-CORE_THRESHOLD
 					if p.material==Surface.GLASS: r *= 1.24
 					elif p.material==Surface.STEEL: r *= .64
 					if (v.abs()-size*.5).max(Vector3.ZERO).length_squared() > (r+.23)*(r+.23): continue
@@ -1678,6 +1777,7 @@ func request_cut(at: Vector3,radius: float,target: Unit=null, core_scale := 1.,l
 						var axis := Vector3.AXIS_X if absf(local.x)<absf(local.z) else Vector3.AXIS_Z
 						job.tear[axis] = signf(u.center[axis])
 					_edits.append(job)
+	if surface_load: _surface_damage()
 	if _edits.is_empty(): return false
 	# Godot allows just one low-priority worker on a default pool of four.
 	# A large group must be ready at the next physics boundary. Ordinary

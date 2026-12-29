@@ -4,20 +4,98 @@
 // object is retained. Damage, roof bearing and the strongest hit need not
 // belong to the same contact. Keep each point paired with its own normal.
 void *scan_name{}, *state_name{}, *flags_name{}, *state_type{}, *state_tag{};
-GDExtensionMethodBindPtr get_v{},set_v{},other_id{},other_shape{},other_point{},own_shape{};
+GDExtensionMethodBindPtr get_v{};
+using ContactLayout=office::ContactLayoutV1;
+struct ContactField {
+    GDExtensionMethodBindPtr method{};
+    size_t offset{};
+    explicit operator bool() const {return method!=nullptr;}
+};
+ContactField other_id{},other_shape{},other_point{},own_shape{};
+struct ContactInput {
+    void *raw=nullptr;
+    const unsigned char *rows=nullptr;
+    int64_t count=0;
+    template<class T> T field(size_t offset,int64_t i) const {
+        T value;
+        std::memcpy(&value,rows+i*sizeof(ContactLayout)+offset,sizeof(T));
+        return value;
+    }
+};
+struct ContactView {
+    office::ContactViewV1 read{};
+    int mode=0;
+    std::atomic<uint64_t> batches{},points{},fallback{},checked{},mismatches{};
+    void init(){
+        const char *env=std::getenv("CQ_DIRECT_CONTACTS");
+        read=resolve_contact_view();
+        mode=env && !std::strcmp(env,"2") ? 2 : env && !std::strcmp(env,"0") ? 0 : int(read!=nullptr);
+        batches=0;points=0;fallback=0;checked=0;mismatches=0;
+    }
+    void report() const {
+        if(!mode)return;
+        std::printf("CQ_CONTACT_VIEW mode=%d available=%d batches=%llu points=%llu fallback=%llu checked=%llu mismatches=%llu\n",
+            mode,int(read!=nullptr),(unsigned long long)batches.load(),(unsigned long long)points.load(),
+            (unsigned long long)fallback.load(),(unsigned long long)checked.load(),(unsigned long long)mismatches.load());
+        std::fflush(stdout);
+    }
+} contact_view;
+// Diagnostic counts only. Never let script supply or observe a native address.
+void contact_stats(V *p){
+    const auto &c=contact_view;
+    p[0]={-66,float(c.mode),float(c.read!=nullptr)};
+    p[1]={float(c.batches.load()),float(c.points.load()),float(c.fallback.load())};
+    p[2]={float(c.checked.load()),float(c.mismatches.load()),0};
+}
+static V limbs(uint64_t id);
 struct Contacts {
-    GDExtensionMethodBindPtr count{}, normal{}, local{}, other{}, impulse{}, point{};
-    static V get(void *state,GDExtensionMethodBindPtr method,int64_t index) {
+    GDExtensionMethodBindPtr count{};
+    ContactField normal{},local{},other{},impulse{},point{};
+    static V get(const ContactInput &state,ContactField method,int64_t index) {
+        if(state.rows)return state.field<V>(method.offset,index);
         V v{};
         const void *args[]={&index};
-        ObjectMethodBindPtrcall(method,state,args,&v);
+        ObjectMethodBindPtrcall(method.method,state.raw,args,&v);
         return v;
     }
-    static int64_t integer(void *state,GDExtensionMethodBindPtr method,int64_t index) {
+    static int64_t integer(const ContactInput &state,ContactField method,int64_t index) {
+        if(state.rows)return method.offset==offsetof(ContactLayout,collider_id)
+            ? state.field<int64_t>(method.offset,index) : state.field<int32_t>(method.offset,index);
         const void *args[]={&index};
         int64_t value{};
-        ObjectMethodBindPtrcall(method,state,args,&value);
+        ObjectMethodBindPtrcall(method.method,state.raw,args,&value);
         return value;
+    }
+    bool matches(const ContactInput &view) const {
+        const ContactInput stock{view.raw,nullptr,view.count};
+        for(int64_t i=0;i<view.count;++i){
+            for(auto method:{normal,local,other,impulse,point,other_point}){
+                const V a=get(view,method,i),b=get(stock,method,i);
+                if(std::memcmp(&a,&b,sizeof(V)))return false;
+            }
+            for(auto method:{own_shape,other_shape,other_id})
+                if(integer(view,method,i)!=integer(stock,method,i))return false;
+        }
+        return true;
+    }
+    ContactInput open(void *raw,uint64_t owner=0) const {
+        if(!raw || !ObjectCastTo(raw,state_tag))return {};
+        ContactInput input{raw};
+        ObjectMethodBindPtrcall(count,raw,nullptr,&input.count);
+        if(!input.count || !owner || !contact_view.mode)return input;
+        if(contact_view.read)input.rows=contact_view.read(raw,owner,input.count);
+        if(input.rows && contact_view.mode==2){
+            if(matches(input))contact_view.checked.fetch_add(input.count,std::memory_order_relaxed);
+            else {
+                input.rows=nullptr;
+                contact_view.mismatches.fetch_add(1,std::memory_order_relaxed);
+            }
+        }
+        if(input.rows){
+            contact_view.batches.fetch_add(1,std::memory_order_relaxed);
+            contact_view.points.fetch_add(input.count,std::memory_order_relaxed);
+        }else contact_view.fallback.fetch_add(1,std::memory_order_relaxed);
+        return input;
     }
     // Trivial storage so no scratch rows are constructed for a loose body.
     // Cache the coordinates: resting manifolds often have many identical
@@ -28,14 +106,14 @@ struct Contacts {
         V position() const {return {x,y,z};}
         V force() const {return {jx,jy,jz};}
     };
-    Sample sample(void *state,int64_t i) const {
+    Sample sample(const ContactInput &state,int64_t i) const {
         V j=get(state,impulse,i),p=get(state,point,i);
         return {int(i),j.dot(j),p.x,p.y,p.z,j.x,j.y,j.z};
     }
     // Jolt can publish the same manifold in different callback order.
     // Route the strongest impulses first, then compare geometry in world
     // space. The index travels with the sample and is never a tie-breaker.
-    bool before(void *state,const Sample &a,const Sample &b) const {
+    bool before(const ContactInput &state,const Sample &a,const Sample &b) const {
         if(a.strength!=b.strength)return a.strength>b.strength;
         if(a.x!=b.x)return a.x<b.x;
         if(a.y!=b.y)return a.y<b.y;
@@ -53,10 +131,67 @@ struct Contacts {
         }
         return false;
     }
-    bool scan(void *state,int64_t flags,V *r,std::vector<V> &loads,Kernel *deck=nullptr,CrushPair *pair=nullptr,uint64_t loose_id=0) const {
-        if(!state || !ObjectCastTo(state,state_tag))return false;
-        int64_t n=0;
-        ObjectMethodBindPtrcall(count,state,nullptr,&n);
+    // Sum only upward reaction on parked material. This is a measurement,
+    // never an additional impulse. Preserve the old direct-state iteration
+    // order, including the first occurrence of each piece on this deck.
+    static void bed_point(Kernel &k,size_t start,const ContactInput &state,int64_t i,uint64_t source,V axis,V j,uint64_t id=UINT64_MAX){
+        if(axis.y<.55f)return;
+        float amount=j.dot(axis);
+        if(amount<=0)return;
+        if(id==UINT64_MAX)id=uint64_t(integer(state,other_id,i));
+        auto it=k.bed_targets.find(id);
+        if(it==k.bed_targets.end())return;
+        auto &seat=it->second;
+        auto &out=k.bed_hits;
+        if(seat.visit!=k.bed_visit){
+            if(out.size()==start)out.insert(out.end(),{limbs(source),V{}});
+            out[start+1].x+=1;
+            seat.visit=k.bed_visit;
+            seat.offset=out.size();
+            seat.sum=0;
+            out.insert(out.end(),{limbs(id),seat.birth,V{},V{}});
+        }
+        // GDScript sums scalar impulses in double precision. Keep the
+        // residual across the packed float boundary for split thresholds.
+        seat.sum+=amount;
+        float hi=float(seat.sum);
+        out[seat.offset+2]={hi,float(seat.sum-hi),0};
+        if(seat.grid)out[seat.offset+3]+=get(state,other_point,i)*amount;
+    }
+    void reciprocal(Kernel &k,const ContactInput &state,int64_t i,uint64_t source,uint64_t target,
+                    V axis,V partner,float speed,V impulse_on_source,float compression)const{
+        if(!k.reduced.count(target))return;
+        auto &h=k.rubble_hits;
+        auto [it,first]=k.reciprocal_hits.try_emplace(target,h.size());
+        auto &best=it->second;
+        const auto j=best.offset;
+        if(first){
+            h.resize(j+8);
+            h[j]=limbs(target);h[j+1].z=-1;
+            k.reciprocal_count++;
+        }
+        V pt=get(state,other_point,i),from=get(state,point,i),velocity=get(state,local,i);
+        V force=impulse_on_source*(-1.f);
+        Kernel::MirroredHit::Key key{{-force.dot(force),pt.x,pt.y,pt.z,-axis.x,-axis.y,-axis.z,
+            force.x,force.y,force.z,from.x,from.y,from.z,partner.x,partner.y,partner.z,
+            velocity.x,velocity.y,velocity.z},integer(state,other_shape,i),integer(state,own_shape,i),source};
+        if(speed>h[j+1].x || (speed==h[j+1].x && key<best.hit)){
+            best.hit=key;
+            h[j+1].x=speed;h[j+2]=pt;h[j+3]=axis*(-1.f);
+        }
+        h[j+1].y=max(h[j+1].y,force.len());
+        if(speed>3.25f && compression>.0001f && (speed>h[j+4].x ||
+                (speed==h[j+4].x && key<best.strike))){
+            best.strike=key;
+            h[j+1].z=float(key.other_shape);
+            h[j+4]={speed,compression,partner.dot(axis)};
+            h[j+5]=axis*(-1.f);
+            h[j+6]=limbs(source);
+            h[j+7]=from;
+        }
+    }
+    bool scan(const ContactInput &state,int64_t flags,V *r,std::vector<V> &loads,Kernel *deck=nullptr,uint64_t source=0) const {
+        const int64_t n=state.count;
         if(!n)return false;
         const bool loose=flags&1, armed=flags&2;
         std::vector<Sample> overflow;
@@ -87,7 +222,29 @@ struct Contacts {
                !before(state,y,x))indistinguishable=true;
             return false;
         };
-        const auto *self=deck && loose_id?deck->incident(loose_id):nullptr;
+        auto *bed=!loose && deck && source && !deck->bed_targets.empty()?deck:nullptr;
+        const size_t bed_start=bed?bed->bed_hits.size():0;
+        if(bed){
+            ++bed->bed_visit;
+            if(sorted && !linear){
+                // The reference reducer sorts samples in place. Read its
+                // original order before the permutation in that mode only.
+                for(int64_t i=0;i<n;i++)
+                    bed_point(*bed,bed_start,state,i,source,get(state,normal,i),sorted[i].force());
+                bed=nullptr;
+            }
+        }
+        const auto *self=deck && loose && source?deck->incident(source):nullptr;
+        const bool sandwich=deck && loose && source && deck->bed_fraction>0.f;
+        const auto *scales=deck && !deck->bed_impulse_scale.empty()?&deck->bed_impulse_scale:nullptr;
+        const auto weight=[&](uint64_t id){
+            auto it=scales->find(id);
+            return it==scales->end()?1.f:it->second;
+        };
+        const auto self_weight=scales?weight(source):1.f;
+        bool under=false;
+        float pressing=0;
+        uint64_t last_top=0;
         auto gather=[&](){
             if(sorted && !linear)
                 std::sort(sorted,sorted+n,[&](const Sample &a,const Sample &b){return before(state,a,b);});
@@ -98,28 +255,55 @@ struct Contacts {
                 int64_t i=sorted?sorted[k].i:k;
                 V axis=get(state,normal,i),v=get(state,local,i);
                 V partner=get(state,other,i);
-                V reaction{};
-                if(pair && n>1){
-                    reaction=get(state,impulse,i);
-                    pair->sample(axis,v,partner,max(0.f,axis.dot(reaction)));
-                }
                 float speed=-(v-partner).dot(axis);
+                uint64_t collider=UINT64_MAX;
+                auto target_id=[&](){
+                    if(collider==UINT64_MAX)collider=uint64_t(integer(state,other_id,i));
+                    return collider;
+                };
+                if(sandwich){
+                    // Only opposing bearing faces, never an airborne glancing
+                    // hit or a free chip. Only read a body's *material* mass.
+                    if(axis.y>.55f)under=true;
+                    else if(axis.y<-.55f){
+                        auto top=target_id();
+                        if(top && top!=last_top){
+                            last_top=top;
+                            if(const auto *body=deck->incident(top)){
+                                pressing=max(pressing,body->mass);
+                            }else if(void *b=stream::material_mass.find(top)){
+                                double mass=0;
+                                ObjectMethodBindPtrcall(stream::material_mass.fn,b,nullptr,&mass);
+                                pressing=max(pressing,float(mass));
+                            }
+                        }
+                    }
+                }
                 if(loose && speed<=1.5f)continue;
-                V j=sorted?sorted[k].force():pair&&n>1?reaction:get(state,impulse,i);
+                V j=sorted?sorted[k].force():get(state,impulse,i);
                 float length=j.len();
                 auto position=[&](){return sorted?sorted[k].position():get(state,point,i);};
                 // The solver has already applied j. Bound damage only.
                 // Bearing, shear and the impulse returned to moving
                 // neighbours must continue to see the original reaction.
                 float normal_work=std::abs(j.dot(axis));
-                if(deck && speed>1.5f && !deck->loose_states.empty()){
-                    const auto *other_body=deck->incident(uint64_t(integer(state,other_id,i)));
+                if(scales && speed>0){
+                    // The solver uses a support-conditioned inertia. Don't
+                    // turn its larger estimated impulse into fracture energy.
+                    normal_work*=min(self_weight,weight(target_id()));
+                }
+                if(deck && speed>1.5f && (!deck->loose_states.empty() || !deck->reduced.empty())){
+                    auto target=target_id();
+                    const auto *other_body=deck->incident(target);
                     if(self||other_body){
                         speed=Kernel::impact_speed(speed,axis,v,partner,self,other_body,
                             self?position():V{},other_body?get(state,other_point,i):V{},normal_work);
                         if(loose && speed<=1.5f)continue;
                     }
+                    if(source && speed>1.5f && !deck->reduced.empty())
+                        reciprocal(*deck,state,i,source,target,axis,partner,speed,j,normal_work);
                 }
+                if(bed)bed_point(*bed,bed_start,state,i,source,axis,j,collider);
                 auto earlier=[&](int64_t prior){return before(state,sample(state,i),sample(state,prior));};
                 if(!loose) {
                     if(axis.y>.55 && (!r[3].x || j.y>support ||
@@ -137,7 +321,7 @@ struct Contacts {
                         if((flags&4) && speed>.01f && compression>=.001f){
                             int slot=0;
                             if(deck){
-                                auto it=deck->deck_tiles.find(uint64_t(integer(state,other_id,i)));
+                                auto it=deck->deck_tiles.find(target_id());
                                 slot=it==deck->deck_tiles.end()?-1:it->second;
                             }
                             if(slot>=0){
@@ -178,6 +362,7 @@ struct Contacts {
             }
         };
         gather();
+        if(under && pressing>0)deck->bed_load[source]=pressing;
         if(linear && loads.size()>base+2 && !indistinguishable) {
             // Heap-sort only the appended pressure pairs, in place. A loose
             // callback may have other data before base, which is never touched.
@@ -200,6 +385,7 @@ struct Contacts {
             for(int i=m-1;i>0;--i){exchange(0,i);sift(0,i);}
         }
         if(indistinguishable){
+            bed=nullptr; // canonical replay must not charge a seat twice
             linear=false;
             loads.resize(base);
             std::fill_n(r,9,V{});
@@ -213,7 +399,7 @@ void contact_result(void *state,int64_t flags,void *result) {
     VariantConstruct(array_type,result,nullptr,0,&error);
     V rows[9]{};
     std::vector<V> loads;
-    if(!contacts.scan(state,flags,rows,loads))return;
+    if(!contacts.scan(contacts.open(state),flags,rows,loads))return;
     int64_t n=9+loads.size();
     VariantBuf length,ret;
     GetVariantFromTypeConstructor(GDEXTENSION_VARIANT_TYPE_INT)(&length,&n);
@@ -260,35 +446,30 @@ void *loose_name{};
 static V limbs(uint64_t id) {
     return {float(id&4194303),float((id>>22)&4194303),float(id>>44)};
 }
-void loose_sample(Kernel &k,void *state,int64_t id){
-    if(!state||!ObjectCastTo(state,state_tag))return;
-    V v{};
-    ObjectMethodBindPtrcall(get_v,state,nullptr,&v);
-    // Keep the original impact for damage, including secondary splits.
-    // Publish the post-crush velocity to Jolt and the snapshot together.
+void loose_sample(Kernel &k,void *raw,int64_t id){
+    const bool compact=id<0;
+    if(id==INT64_MIN)return;
+    if(compact)id=-id;
+    const auto state=contacts.open(raw,uint64_t(id));
+    if(!state.raw)return;
+    // Read the solved pose and its manifold. Only Jolt integrates motion.
     V r[9]{};
-    CrushPair pair(v);
-    bool hit=contacts.scan(state,3,r,k.rubble_hits,&k,&pair,uint64_t(id<0?-id:id));
-    V next=pair.resolve(.025f).cap(34.f);
-    if((next-v).dot(next-v)>0){
-        v=next;
-        const void *args[]={&v};
-        ObjectMethodBindPtrcall(set_v,state,args,nullptr);
-    }
-    if(id<0){
-        id=-id;
-        stream::snapshot(k,state,uint64_t(id),v);
-    }
-    if(!hit)return;
+    bool hit=contacts.scan(state,3,r,k.rubble_hits,&k,uint64_t(id));
     uint64_t collider=0;
     int64_t shape=-1,index=int64_t(r[0].z);
     V pt{};
     if(r[7].x>0) {
-        const void *args[]={&index};
-        ObjectMethodBindPtrcall(other_id,state,args,&collider);
-        ObjectMethodBindPtrcall(other_shape,state,args,&shape);
+        collider=uint64_t(Contacts::integer(state,other_id,index));
+        shape=Contacts::integer(state,other_shape,index);
         pt=Contacts::get(state,other_point,index);
     }
+    // Finish reading the borrowed contact array before publishing node poses.
+    if(compact){
+        V v{};
+        ObjectMethodBindPtrcall(get_v,raw,nullptr,&v);
+        stream::snapshot(k,raw,uint64_t(id),v);
+    }
+    if(!hit)return;
     r[0].z=float(shape);
     auto &hits=k.rubble_hits;
     hits.insert(hits.end(),{limbs(id),r[0],r[1],r[2],r[7],r[8],limbs(collider),pt});
@@ -311,14 +492,16 @@ void loose_ptrcall(void*,void *obj,const void *const *args,void*){
 // contact once (the script remembers whether its last packet was live).
 // Peak, moment and pressure are always sampled before the state expires.
 void *deck_name{};
-void deck_sample(Kernel &k,void *state,int64_t id,bool direct=false){
+void deck_sample(Kernel &k,void *raw,int64_t id,bool direct=false){
     V rows[9]{};
     auto &loads=k.deck_scratch;
     auto &out=k.deck_hits;
     loads.clear();
     bool previous=id<0;
+    if(id==INT64_MIN)return;
     if(previous)id=-id;
-    if(!contacts.scan(state,k.deck_tiles.empty()?2:6,rows,loads,&k)){
+    const auto state=contacts.open(raw,uint64_t(id));
+    if(!contacts.scan(state,k.deck_tiles.empty()?2:6,rows,loads,&k,uint64_t(id))){
         // Emit an end exactly once for a begin produced by THIS stream.
         // The node's prior count may still refer to the driven seat.
         if(direct){
@@ -363,6 +546,7 @@ void deck_ptrcall(void *direct,void *obj,const void *const *args,void*){
                 *static_cast<const int64_t*>(args[1]),direct!=nullptr);
 }
 void contact_init(){
+    contact_view.init();
     StringNameNewWithLatin1Chars(&deck_name,"sample_deck",false);
     StringNameNewWithLatin1Chars(&scan_name,"contacts",false);
     StringNameNewWithLatin1Chars(&state_name,"state",false);
@@ -377,13 +561,16 @@ void contact_init(){
         VariantGetPtrDestructor(GDEXTENSION_VARIANT_TYPE_STRING_NAME)(&name);
         return fn;
     };
-    contacts={bind("get_contact_count",3905245786LL),bind("get_contact_local_normal"),
-        bind("get_contact_local_velocity_at_position"),bind("get_contact_collider_velocity_at_position"),
-        bind("get_contact_impulse"),bind("get_contact_local_position")};
-    own_shape=bind("get_contact_local_shape",923996154);
-    other_id=bind("get_contact_collider_id",923996154);
-    other_shape=bind("get_contact_collider_shape",923996154);
-    other_point=bind("get_contact_collider_position");
+    contacts={bind("get_contact_count",3905245786LL),
+        {bind("get_contact_local_normal"),offsetof(ContactLayout,normal)},
+        {bind("get_contact_local_velocity_at_position"),offsetof(ContactLayout,velocity)},
+        {bind("get_contact_collider_velocity_at_position"),offsetof(ContactLayout,collider_velocity)},
+        {bind("get_contact_impulse"),offsetof(ContactLayout,impulse)},
+        {bind("get_contact_local_position"),offsetof(ContactLayout,position)}};
+    own_shape={bind("get_contact_local_shape",923996154),offsetof(ContactLayout,shape_index)};
+    other_id={bind("get_contact_collider_id",923996154),offsetof(ContactLayout,collider_id)};
+    other_shape={bind("get_contact_collider_shape",923996154),offsetof(ContactLayout,collider_shape_index)};
+    other_point={bind("get_contact_collider_position"),offsetof(ContactLayout,collider_position)};
     if(!state_tag||!contacts.count||!contacts.normal||!contacts.local||!contacts.other||!contacts.impulse||!contacts.point||
        !own_shape||!other_id||!other_shape||!other_point)return;
     GDExtensionPropertyInfo property{};
@@ -401,8 +588,7 @@ void contact_init(){
     mi.arguments_info=arguments;mi.arguments_metadata=meta;mi.return_value_info=&property;
     ClassdbRegisterExtensionClassMethod(library,&klass,&mi);
     get_v=bind("get_linear_velocity",3360562783LL);
-    set_v=bind("set_linear_velocity",3460891852LL);
-    if(!get_v||!set_v)return;
+    if(!get_v)return;
     mi.name=&loose_name;mi.call_func=loose_call;mi.ptrcall_func=loose_ptrcall;
     mi.has_return_value=false;mi.return_value_info=nullptr;
     ClassdbRegisterExtensionClassMethod(library,&klass,&mi);

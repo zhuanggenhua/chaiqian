@@ -18,15 +18,19 @@ window/vsync/vsync_mode=1
 [physics]
 common/physics_ticks_per_second=90
 3d/physics_engine="Jolt Physics"
+jolt_physics_3d/simulation/penetration_slop=0.005
+jolt_physics_3d/simulation/speculative_contact_distance=0.05
+jolt_physics_3d/simulation/continuous_cd_movement_threshold=0.3
+jolt_physics_3d/simulation/continuous_cd_max_penetration=0.03
 jolt_physics_3d/limits/max_bodies=32768
 jolt_physics_3d/limits/max_contact_constraints=65536
 jolt_physics_3d/limits/max_body_pairs=131072
 jolt_physics_3d/limits/temporary_memory_buffer_size=64
 3d/default_gravity=9.81
-3d/run_on_separate_thread.windows=true
+3d/run_on_separate_thread.windows=false
 
 [threading]
-worker_pool/max_threads.windows=6
+worker_pool/max_threads.windows=8
 
 [rendering]
 rendering_device/driver.windows="vulkan"
