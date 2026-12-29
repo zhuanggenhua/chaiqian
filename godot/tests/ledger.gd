@@ -76,7 +76,7 @@ func check_campaign(path: String) -> void:
 	company.path = path
 	check(company.pending()==0 and company.available(0) and not company.available(1),"Only the first job opens")
 	check(not company.available(-1) and not company.available(8),"Invalid stage never opens")
-	check(not company.build(0) and not company.build(1) and not company.buy(1),"No advance purchases")
+	check(not company.has_method("build") and not company.buy(1),"No advance purchases")
 	check(company.equipment_available(0) and not company.equipment_available(2),"Only the first tool is sold initially")
 	check(company.rent(0)==240 and company.rent(1)==480 and company.rent(7)==750,"Only primary equipment is rented")
 	check(company.invoice(1,1800).credit==0 and company.invoice(0,5099).credit==0 and company.cash==Firm.START,"No skipped, short or prepaid invoices")
@@ -84,10 +84,15 @@ func check_campaign(path: String) -> void:
 	check(bill=={"gross":5100,"rent":240,"extra":0,"total":4860,"credit":4860} and company.cash==6660,"Rent deducted once")
 	check(company.pending()==1 and not company.available(2) and company.count_done()==0,"Campaign advances independently")
 	check(company.invoice(0,5100).credit==0 and company.cash==6660,"No repeat rent or payment")
-	check(company.build(0) and not company.build(0) and not company.build(1) and company.cash==4860,"Dispatch centre unlock and one purchase")
-	check(company.invoice(1,1550).credit==1070 and not company.build(1),"Rent drill without owning the blast tool")
-	check(company.invoice(2,4200).credit==3450 and company.cash==9380,"Rent cannon for the third job")
-	check(company.build(1) and not company.build(1) and company.cash==7380,"Sorting yard after the third acceptance")
+	check(company.invoice(1,1550).credit==1070 and company.facilities==[false,false],"Rent drill without owning the blast tool")
+	check(company.invoice(2,4200).credit==3450 and company.cash==11180,"Rent cannon for the third job")
+	# Emulate a paid pre-removal save. Reopen with the real loader to
+	# reconstruct both sunk costs without reintroducing construction.
+	company.facilities = [true,true]
+	company._save()
+	company = Firm.new()
+	company.open(path)
+	check(company.warning.is_empty() and company.cash==7380 and company.facilities==[true,true],"Honour paid legacy facilities")
 	bill = company.invoice(3,3609)
 	check(bill.extra==360 and bill.rent==750 and bill.credit==3219,"Round down gross premium before rent")
 	check(company.invoice(3,3600).credit==0 and company.invoices[3]==3219,"A worse replay cannot erase an invoice")
@@ -121,7 +126,7 @@ func check_low_funds(path: String) -> void:
 	company.path = path
 	check(company.buy(0) and company.rent(0)==0 and company.invoice(0,5100).credit==5100,"First machine may be owned")
 	check(company.buy(0) and company.buy(0) and company.buy(2) and company.cash==650,"No mandatory reserve on rental route")
-	check(not company.buy(1) and not company.build(0) and company.cash==650,"Reject unaffordable orders")
+	check(not company.buy(1) and company.cash==650,"Reject unaffordable orders")
 	check(company.available(1) and company.rent(1)==480 and company.invoice(1,1550).credit==1070,"Keep playing without drill purchase")
 	var reopened := Firm.new()
 	reopened.open(path)

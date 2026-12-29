@@ -45,7 +45,8 @@ def audit(log):
                 claims.append(data["frame"])
             balance -= data["paid"]
         require(balance == data["balance"] and balance >= 0, line)
-    require(jobs == 8 and purchases == [1, 3, 2, 4] and claims, "Missing a purchase, job or injury")
+    expected = [1, 3, 2, 4] if "play-yard-final " in log else [1, 2]
+    require(jobs == 8 and purchases == expected and claims, "Missing a purchase, job or injury")
     require(upgraded, "Missing the final cannon upgrade")
     end = re.search(r"^COMMISSIONS passed=true .* company=(\d+)", log, re.M)
     require(end and int(end[1]) == balance, "Closing balance mismatch")
@@ -93,7 +94,7 @@ def timeline(log):
     for i in range(1, 9):
         order.append(f"brief-{i:02}")
         if direct and i == 1:
-            order.extend(("base-empty", "sidewalk"))
+            order.append("sidewalk")
             order.extend(name for name in ("load-target", "load-upper", "load-foot", "load-fall", "load-rest") if name in marks)
         if direct and i == 3 and "cannon" in marks:
             order.append("cannon")
@@ -104,7 +105,8 @@ def timeline(log):
         order.append(f"receipt-{i:02}")
         if i in builds:
             order.extend((f"works-{i:02}", f"new-{i:02}"))
-    order.extend(("company-complete", "upgrade-quote", "upgrade-owned", *visits, "yard-final"))
+    last = "yard-final" if "yard-final" in marks else "return-final"
+    order.extend(("company-complete", "upgrade-quote", "upgrade-owned", *visits, last))
     previous = -1
     for name in order:
         require(name in marks and previous < marks[name], f"Missing or misordered play-{name}")
@@ -112,7 +114,7 @@ def timeline(log):
 
     # A quick handover can bring the receipt close to the previous capture.
     # Trim the lead-in so the chapter starts after that event.
-    chapters = [[0, "01　地铁口腾地"]]
+    chapters = [[0, "01　拆旧办公楼" if direct else "01　地铁口腾地"]]
     previous = 0
 
     def chapter(name, title, lead=9):
@@ -128,7 +130,6 @@ def timeline(log):
         else:
             chapter(f"receipt-{i:02}", receipt_title)
 
-    chapter("base-empty", "公司基地初貌", 54)
     chapter("sidewalk", "施工前疏导行人", 10)
     if rows:
         if direct and "load-target" in marks:
@@ -150,7 +151,6 @@ def timeline(log):
         chapter("works-01", "回访 · 轨道建设处建站口" if rows else "新建南街站入口", 22)
     chapter("brief-02", "02　保留底商")
     chapter("quote-1", "购买切割钻", 39)
-    chapter("quote-3", "调度室进驻基地", 39)
     chapter("person-claim", "行人受伤与扣款", 50)
     chapter("street-loss", "核对赔偿并返工", 20)
     delivery(2, "骑楼商街交付", "保留底商验收")
@@ -160,8 +160,7 @@ def timeline(log):
     if salvage:
         chapter("salvage-03", "公交场地清理与回收", 30)
     delivery(3, "公交首末站落成", "公交场地验收")
-    chapter("brief-04", "04　建设分拣场")
-    chapter("yard-04", "两座设施同场", 51)
+    chapter("brief-04", "04　拆中间楼")
     if rows:
         chapter("residents-04", "消防巷开工前的住户安置")
     delivery(4, "打通消防巷", "消防巷验收")
@@ -185,7 +184,7 @@ def timeline(log):
     visit_titles = {f"visit-{i:02}": "回访" + label for i, label in enumerate(sites, 1)}
     for name in visits:
         chapter(name, visit_titles.get(name, "回访已交付地块"), 30)
-    chapter("yard-final", "返回公司基地", 60)
+    chapter(last, "返回委托" if last == "return-final" else "返回公司基地", 60)
     for (start, title), (stop, _) in zip(chapters, chapters[1:] + [[frames, ""]]):
         require(0 <= start < stop <= frames, f"Chapter out of range {title}")
     return frames, chapters
@@ -193,7 +192,7 @@ def timeline(log):
 
 def metadata(log):
     frames, chapters = timeline(log)
-    title = "街区拆迁与住户安置" if re.search(r"^ROW_END\b", log, re.M) else "基地与街区重建"
+    title = "街区拆迁与住户安置" if re.search(r"^ROW_END\b", log, re.M) else "拆迁委托"
     if re.search(r"^COHESION\b", log, re.M):
         title = "楼体失稳与八关交付"
     rows = [";FFMETADATA1", "title=顺拆工程 · " + title]

@@ -61,9 +61,7 @@ func _run() -> void:
 			for n in index: _firm.invoice(n,6000 if n<6 else 900)
 			if index>0:
 				_firm.buy(1)
-				_firm.build(0)
 			if index>1: _firm.buy(2)
-			if index>2: _firm.build(1)
 			_sheet.select(index)
 			await wait_for(.55)
 			await _tap(_sheet.launch,.7)
@@ -113,7 +111,7 @@ func _run() -> void:
 			await _tap(_sheet.launch,.7)
 			await _negotiate(stage)
 			check(job.active and job.career and job.stage==stage and job.state=="active","Start the selected commission")
-			check(job.time==_sheet.terms(stage).seconds+15 and not job.started,"Dispatch room grants exactly 15 extra seconds")
+			check(job.time==_sheet.terms(stage).seconds and not job.started,"Start with the advertised time")
 			check(_firm.cash==balance and job.uses==0 and job.fine==0,"Opening the site must not charge a fee")
 			if failed: break
 			if stage!=1: await _clear_street()
@@ -125,7 +123,7 @@ func _run() -> void:
 		if not failed: await _invoice(stage,balance-(_firm.claims_paid-claims))
 	if not failed:
 		check(_firm.invoices.count(0)==(5 if _short else 0),"One paid invoice per completed commission")
-		check(_firm.levels==[0,1,1] and _firm.facilities==[true,true],"Keep purchases across job changes")
+		check(_firm.levels==[0,1,1] and _firm.facilities==[false,false],"Keep purchases across job changes")
 		check(_sheet.best.count(0)==8 and _firm.count_done()==0,"Separate challenge and special contract records")
 		await take("play-company-ready" if _short else "play-company-complete")
 		await wait_for(1.8)
@@ -245,7 +243,8 @@ func _yard_check() -> void:
 func _views() -> void:
 	# Static art review only. The normal tour has to earn each invoice on site.
 	var visit = game.renewal
-	await _tap(_sheet.base_btn,.7)
+	visit.base(false)
+	await wait_for(.7)
 	_yard_check()
 	await take("play-base-empty")
 	await _tap(visit.back,.35)
@@ -260,13 +259,14 @@ func _views() -> void:
 		await take("play-new-%02d"%(i+1))
 		await _tap(visit.back,.35)
 	await _tap(_sheet.shop_btn,.35)
-	for i in 5:
+	for i in _sheet.goods.size():
 		if failed: return
 		await _tap(_sheet.goods[i],.45)
 		await take("play-quote-"+str(i))
 		await _tap(_sheet.buy_btn,1.5)
 		await take("play-owned-"+str(i))
-	await _tap(_sheet.base_btn,1.45)
+	visit.base(true)
+	await wait_for(1.45)
 	_yard_check()
 	await take("play-yard-all")
 	await _tap(visit.back,.3)
@@ -287,9 +287,9 @@ func _restore_capture(file: String) -> bool:
 			if data.get("stage")!=count+1 or data.get("paid")!=_firm.compensate(game.renewal.pedestrians.COST): return false
 		elif event[0]=="PURCHASE":
 			var id := int(data.get("item",-1))
-			if id<0 or id>4: return false
+			if id<0 or id>=_firm.EQUIPMENT.size(): return false
 			var old: int = _firm.cash
-			var ok: bool = _firm.buy(id) if id<3 else _firm.build(id-3)
+			var ok: bool = _firm.buy(id)
 			if not ok or data.get("paid")!=old-_firm.cash: return false
 		else:
 			if data.get("stage")!=count+1 or not data.has("gross"): return false
@@ -298,7 +298,7 @@ func _restore_capture(file: String) -> bool:
 			count += 1
 		if _firm.cash!=data.get("balance"): return false
 		if count==6: break
-	if count<=start or count<5 or _firm.levels!=[0,1,1] or _firm.facilities!=[true,true]: return false
+	if count<=start or count<5 or _firm.levels!=[0,1,1] or _firm.facilities!=[false,false]: return false
 	print("COMMISSION_RESUME invoices=",_firm.invoices," company=",_firm.cash)
 	return true
 
@@ -326,7 +326,8 @@ func _menu_tour() -> void:
 	if failed: return
 	await _tap(_sheet.rows[0],.45)
 	await _tap(_sheet.shop_btn,.45)
-	await _tap(_sheet.goods[3],.65)
+	check(_sheet.goods.size()==3,"Only usable tools in the shop")
+	await _tap(_sheet.goods[0],.65)
 	if failed: return
 	await take("play-ui-catalog")
 	await _tap(_sheet.shop_btn,.45)
@@ -412,9 +413,7 @@ func _upgrade_cannon() -> void:
 	check(_sheet.is_visible_in_tree() and _sheet.selected==2 and _firm.cash==before-price,"Exit without adding a replay credit")
 	if failed: return
 	check(not game.renewal.visiting() and _sheet.launch.is_visible_in_tree(),"Paid jobs return to the demolition selector")
-	await _tap(_sheet.base_btn,2.)
-	_yard_check()
-	await take("play-yard-final")
+	await take("play-return-final")
 	await wait_for(2.)
 
 func _brief(stage: int) -> void:
@@ -425,41 +424,28 @@ func _brief(stage: int) -> void:
 		check(_firm.rent(0)==240 and _firm.levels[0]==0,"First site rents the tool")
 	await take("play-brief-%02d"%(stage+1))
 	if stage==0:
-		await _tap(_sheet.base_btn,2.)
-		_yard_check()
-		await take("play-base-empty")
-		await _tap(game.renewal.back,.7)
 		return
 	await wait_for(1.7)
-	if stage>3: return
+	if stage>2: return
 	await _tap(_sheet.shop_btn,.5)
-	var shopping: Array = [[1,3],[2],[4]][stage-1]
-	for id: int in shopping:
-		await _tap(_sheet.goods[id],1.45)
-		if failed: return
-		var before: int = _firm.cash
-		var price: int = _firm.price(id) if id<3 else _firm.FACILITY_COST[id-3]
-		await take("play-quote-"+str(id))
-		await _tap(_sheet.buy_btn,2.15)
-		check(before-_firm.cash==price,"Debit the listed price exactly once")
-		if id<3:
-			check(_firm.levels[id]==1 and _firm.rent(stage)==0,"Purchased equipment replaces the rental")
-		else:
-			check(_firm.facilities[id-3],"Facility was not built")
-		if failed: return
-		print("PURCHASE item=",id," paid=",price," balance=",_firm.cash)
-		await take("play-owned-"+str(id))
-	if stage in [1,3]:
-		await _tap(_sheet.base_btn,2.)
-		_yard_check()
-		await take("play-yard-%02d"%(stage+1))
-		await _tap(game.renewal.back,.7)
-	await _tap(_sheet.back_btn,1.45)
+	var id := stage
+	await _tap(_sheet.goods[id],1.45)
+	if failed: return
+	var before: int = _firm.cash
+	var price: int = _firm.price(id)
+	await take("play-quote-"+str(id))
+	await _tap(_sheet.buy_btn,2.15)
+	check(before-_firm.cash==price,"Debit the listed price exactly once")
+	if failed: return
+	check(_firm.levels[id]==1 and _firm.rent(stage)==0,"Purchased equipment replaces the rental")
+	print("PURCHASE item=",id," paid=",price," balance=",_firm.cash)
+	await take("play-owned-"+str(id))
+	await _tap(_sheet.shop_btn,1.45)
 	check(_sheet.selected==stage and _sheet.launch.is_visible_in_tree(),"Return directly to the selected job")
 
 func _check_street_start() -> void:
 	check(job.stage==1 and job.career and job.state=="active" and not job.started,"Fresh shopfront contract")
-	check(job.tool==1 and job.stock==[3,3] and job.time==105. and job.uses==0,"Retry restores stock and dispatch time")
+	check(job.tool==1 and job.stock==[3,3] and job.time==_sheet.terms(1).seconds and job.uses==0,"Retry restores stock and contract time")
 	check(job.fine==0 and job.cash==0 and job.charges.marked.is_empty(),"No old charges or penalties")
 
 func _clear_street() -> void:
@@ -550,7 +536,7 @@ func _village_order(stage: int) -> void:
 		await wait_for(1.25)
 		hud_click("retry")
 		await wait_for(.7)
-		check(job.stage==5 and job.stock==[4,0,5] and job.time==60. and job.fine==0,"Retry clears claims")
+		check(job.stage==5 and job.stock==[4,0,5] and job.time==_sheet.terms(5).seconds and job.fine==0,"Retry clears claims")
 		if not failed: await run_route(route)
 	check(job._challenge().is_empty(),"Meet the street challenge before claiming payment")
 
@@ -643,7 +629,7 @@ func _invoice(stage: int, balance: int) -> void:
 	if stage>=6:
 		var plan = game.tower.plan
 		gross = 4000+plan.budget-plan.cost
-	var extra := floori(gross*.1) if stage>=3 else 0
+	var extra := 0
 	var rent := 240 if stage==0 else 0
 	var net := gross+extra-rent
 	check(job.invoice.gross==gross and job.invoice.extra==extra and job.invoice.rent==rent,"Verify the receipt breakdown")

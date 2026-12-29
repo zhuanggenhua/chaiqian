@@ -18,6 +18,7 @@ const SHOP_FINE := 450
 const TOOLS := [0,1,2,2]
 const EQUIPMENT := ["局部爆破器","切割钻","钢球炮车"]
 const RENT := [240,480,750]
+# Existing saves retain paid benefits. New purchases are equipment only.
 const FACILITY_NAMES := ["调度室","分拣场"]
 const FACILITY_COST := [1800,2000]
 const FACILITY_AFTER := [0,2]
@@ -98,20 +99,6 @@ func invoice(index: int,score: int) -> Dictionary:
 		cash += credit
 		_save()
 	return {"total":total,"credit":credit,"extra":extra,"rent":fee,"gross":gross}
-
-func build_block(id: int) -> String:
-	if id<0 or id>=facilities.size(): return "无此设施"
-	if facilities[id]: return "已启用"
-	if invoices[FACILITY_AFTER[id]]==0: return "主线 %02d 验收后开放"%(FACILITY_AFTER[id]+1)
-	if cash<FACILITY_COST[id]: return "资金不足"
-	return ""
-
-func build(id: int) -> bool:
-	if not build_block(id).is_empty(): return false
-	facilities[id] = true
-	cash -= FACILITY_COST[id]
-	_save()
-	return true
 
 func count_done() -> int:
 	return JOBS.size()-best.count(0)

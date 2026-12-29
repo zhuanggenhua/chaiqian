@@ -27,9 +27,7 @@ var arcade_btn := Button.new()
 var shop_btn := Button.new()
 var goods: Array[Button] = []
 var buy_btn := Button.new()
-var back_btn := Button.new()
 var quote := Button.new()
-var base_btn := Button.new()
 var campaign := true
 var shopping := false
 var complete := false
@@ -87,10 +85,8 @@ func setup(desk: CanvasLayer) -> void:
 	_bind(arcade_btn,"自由挑战",change_mode)
 	_bind(shop_btn,"采购与升级",toggle_shop)
 	_bind(quote,"查看设备",toggle_shop)
-	_bind(base_btn,"公司基地",base_visit)
 	_bind(buy_btn,"确认购置",purchase)
-	_bind(back_btn,"返回委托",toggle_shop)
-	for i in Firm.EQUIPMENT.size()+Firm.FACILITY_NAMES.size():
+	for i in Firm.EQUIPMENT.size():
 		var b := Button.new()
 		goods.append(b)
 		_bind(b,board.item_name(i),choose.bind(i))
@@ -167,9 +163,6 @@ func toggle_shop() -> void:
 		owner_desk.game.view_site(mini(3,selected),false,selected)
 		_layout()
 
-func base_visit() -> void:
-	owner_desk.game.renewal.base(shopping)
-
 func choose(id: int) -> void:
 	product = id
 	board.notice = ""
@@ -179,12 +172,8 @@ func choose(id: int) -> void:
 func purchase() -> void:
 	if not shopping or buy_btn.disabled: return
 	var company_firm: Firm = owner_desk.firm
-	if product<3:
-		if not company_firm.buy(product): return
-		board.notice = board.item_name(product)+"  ·  已入库   Lv.%d"%company_firm.levels[product]
-	else:
-		if not company_firm.build(product-3): return
-		board.notice = board.item_name(product)+"已投入使用"
+	if not company_firm.buy(product): return
+	board.notice = board.item_name(product)+"  ·  已入库   Lv.%d"%company_firm.levels[product]
 	owner_desk.game.renewal.install(product)
 	_layout()
 
@@ -197,10 +186,8 @@ func _layout() -> void:
 	launch.visible = not shopping
 	launch.disabled = false
 	shop_btn.visible = campaign
-	base_btn.visible = campaign
 	quote.visible = campaign and not shopping and not complete
 	buy_btn.visible = shopping
-	back_btn.visible = shopping
 	if campaign:
 		board.layout()
 		queue_redraw()

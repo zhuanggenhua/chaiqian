@@ -7,7 +7,7 @@ const Plan = preload("res://office/site_plan.gd")
 const CLIENTS := ["南街轨道建设处","南街商户联会","公交三公司","榕安里居委会","市路桥公司","榕安街道办","东港冷链园","西巷业主委员会"]
 const BRIEFS := [
 	"先疏导行人，再点楼体装炸弹。点「起爆」，等楼板掉下来。",
-	"在楼上拖出切割线，松手切割。切割或爆破碰到红框，每次扣 ¥%d。"%Firm.SHOP_FINE,
+	"拖动切割楼上，悬住的部分可补炸。切割或爆破碰到红框，每次扣 ¥%d。"%Firm.SHOP_FINE,
 	"在路面选位置架设钢球炮车。瞄准旧楼，按住蓄力，松开发射。",
 	"只拆巷子中间那栋楼。飞石和倒下的楼砸坏邻居都要赔。",
 	"用钢球反弹击中楼体。反弹后要打出破损才算一次。",
@@ -69,10 +69,10 @@ func money(amount: int) -> String:
 	return site.owner_desk._money(amount)
 
 func _blocked(id: int) -> String:
-	return firm.purchase_block(id) if id<3 else firm.build_block(id-3)
+	return firm.purchase_block(id)
 
 func price(id: int) -> int:
-	return firm.price(id) if id<3 else Firm.FACILITY_COST[id-3]
+	return firm.price(id)
 
 func layout() -> void:
 	var w := site.size.x
@@ -84,15 +84,13 @@ func layout() -> void:
 	tool = Firm.TOOLS[mini(i,3)]
 	_place(site.company,Rect2(500,0,146,76),"专项合同")
 	_place(site.arcade_btn,Rect2(646,0,146,76),"自由挑战")
-	_place(site.base_btn,Rect2(500 if site.shopping else 792,0,150,76),"公司基地")
 	_place(site.shop_btn,Rect2(304,0,196,76),"返回委托" if site.shopping else "采购与升级")
 	if site.shopping:
 		for k in site.goods.size():
-			_place(site.goods[k],Rect2(left+14,top+69+105*k+(41 if k>=3 else 0),328,94),item_name(k))
+			_place(site.goods[k],Rect2(left+14,top+69+105*k,328,94),item_name(k))
 		var id: int = site.product
 		var reason := _blocked(id)
-		var title := "启用" if id>=3 else ("购入" if firm.levels[id]==0 else "升级")
-		_place(site.back_btn,Rect2(left+14,top+650,328,54),"返回委托")
+		var title := "购入" if firm.levels[id]==0 else "升级"
 		_place(site.buy_btn,Rect2(w-left-270,h-105,248,62),reason if reason else title+"   "+money(price(id)),not reason.is_empty())
 		return
 	var step: float = (w-2*left+6.)/site.rows.size()
@@ -133,7 +131,7 @@ func paint() -> void:
 	_stripe(46,24)
 	site._txt("顺拆工程",103,38,30,PAPER,161)
 	_rect(273,22,1,32,PRINT)
-	for b: Button in [site.shop_btn,site.company,site.arcade_btn,site.base_btn]:
+	for b: Button in [site.shop_btn,site.company,site.arcade_btn]:
 		if not b.visible: continue
 		var r := b.get_rect()
 		var accent: bool = site.shopping and b==site.shop_btn
@@ -246,11 +244,9 @@ func _shop() -> void:
 	# The world behind the counter is the live depot. Keep the asset's
 	# silhouette, mechanical joints and neighbouring equipment unobstructed.
 	var id: int = site.product
-	site.draw_style_box(detail,Rect2(left,top,356,720))
+	site.draw_style_box(detail,Rect2(left,top,356,394))
 	_t("拆除工具",left+21,34,22,PAPER,205)
 	_t("可租用",left+202,34,16,MUTED,130,0,RIGHT)
-	_t("公司升级",left+21,396,21,PAPER,195)
-	_t("仅主线生效",left+202,396,16,MUTED,130,0,RIGHT)
 	for i in site.goods.size():
 		var b: Button = site.goods[i]
 		var r := b.get_rect()
@@ -258,49 +254,39 @@ func _shop() -> void:
 		var y := r.get_center().y-top
 		var fg := INK if i==id else PAPER
 		var help := PRINT if i==id else MUTED
-		var state := ""
-		if i<3:
-			state = "自有  Lv.%d"%firm.levels[i] if firm.levels[i] else "未购置"
-			if not firm.equipment_available(i): state = "待开放"
-		else:
-			state = "已启用" if firm.facilities[i-3] else ("可启用" if firm.invoices[Firm.FACILITY_AFTER[i-3]] else "待开放")
+		var state := "自有  Lv.%d"%firm.levels[i] if firm.levels[i] else "未购置"
+		if not firm.equipment_available(i): state = "待开放"
 		site.draw_rect(r,PAPER if i==id else (DIM.lightened(.1) if b.is_hovered() else DIM))
 		if i==id: _rect(r.position.x,r.position.y,5,r.size.y,HOT)
 		_t(item_name(i),x,y-15,21,fg,182)
 		_t(state,x+172,y-15,16,PAID if i==id else GREEN,122,1,RIGHT)
-		var hint: String = ["定点拆除","沿线切割","远程破拆","工期  +15 秒","回款  +10%"][i]
+		var hint: String = ["定点拆除","沿线切割","远程破拆"][i]
 		if i==tool: hint = "本单主设备"
 		_t(hint,x,y+18,16,help,175,0)
-		if price(i) and not (i>=3 and firm.facilities[i-3]):
+		if price(i):
 			_t(money(price(i)),x+174,y+18,18,fg,120,2,RIGHT)
-	_btn(site.back_btn)
 	var x := left+380.
 	var width := site.size.x-left-x
 	var y := site.size.y-205.
 	site.draw_style_box(detail,Rect2(x,y,width,184))
-	var owned: bool = firm.facilities[id-3] if id>=3 else firm.levels[id]>0
+	var owned: bool = firm.levels[id]>0
 	var headline := item_name(id)
-	if id<3 and owned: headline += "   Lv.%d"%firm.levels[id]
+	if owned: headline += "   Lv.%d"%firm.levels[id]
 	var desc := ""
 	var hint := ""
-	if id>=3:
-		var secs: int = site.terms(site.selected).seconds
-		desc = "清运排班，工期从 %d 秒延长到 %d 秒。"%[secs,secs+15] if id==3 else "回收钢料，每 ¥1,000 验收款多收 ¥100。"
-		hint = "启用后每单多 15 秒" if id==3 else "累计验收款达 ¥20,000 回本"
+	var level: int = firm.levels[id]
+	var remaining := 0
+	for n in firm.invoices.size():
+		if Firm.TOOLS[mini(n,3)]==id and firm.invoices[n]==0: remaining += 1
+	var delta := remaining*int(Firm.RENT[id])-price(id)
+	if level:
+		desc = firm.stat(id,level)
+		if level<3: desc += "    →    "+firm.stat(id,level+1)
+		hint = "自有设备免租，专项合同可用"
 	else:
-		var level: int = firm.levels[id]
-		var remaining := 0
-		for n in firm.invoices.size():
-			if Firm.TOOLS[mini(n,3)]==id and firm.invoices[n]==0: remaining += 1
-		var delta := remaining*int(Firm.RENT[id])-price(id)
-		if level:
-			desc = firm.stat(id,level)
-			if level<3: desc += "    →    "+firm.stat(id,level+1)
-			hint = "自有设备免租，专项合同可用"
-		else:
-			desc = "租金 %s / 单，买断后可升级。"%money(Firm.RENT[id])
-			hint = "主线还用 %d 单，%s省 %s。"%[remaining,"买断" if delta>0 else "租用",money(absi(delta))] if remaining else "可用于专项合同"
-	var state := "已在基地" if owned else "基地预览"
+		desc = "租金 %s / 单，买断后可升级。"%money(Firm.RENT[id])
+		hint = "主线还用 %d 单，%s省 %s。"%[remaining,"买断" if delta>0 else "租用",money(absi(delta))] if remaining else "可用于专项合同"
+	var state := "已购入" if owned else "可租用"
 	site._txt(headline,x+25,y+40,28,PAPER,width-340)
 	site._txt(state,x+width-277,y+40,17,GREEN if owned else HOT,248,1,RIGHT)
 	site._txt(desc,x+25,y+90,19,PAPER,width-325,0)
